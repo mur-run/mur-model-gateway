@@ -4,12 +4,12 @@
 
 use crate::Provider;
 use crate::codex;
-use mur_compress::{CompressConfig, CompressEngine, auto_compress, retrieval_note};
+use mur_compress::{CompressConfig, CompressEngine, auto_compress, retrieval_note, store_path};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -1034,58 +1034,101 @@ fn mur_home() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|b| b.home_dir().join(".mur"))
 }
 
-/// Engine + memo that outlive a single request. The engine is rooted at
-/// `<mur_home>/compress` — the same store mur itself uses, so
-/// `mur_retrieve` recovers proxy-compressed blocks. Building it loads the
-/// tiktoken BPE (~40 ms), which is why it is not per-request.
+/// Engine + memo that outlive a single request, one pair per CCR store.
+///
+/// The engine is rooted at the store mur itself reads (see
+/// [`store_dir_for`]), so `mur_retrieve` recovers proxy-compressed blocks.
+/// Building it loads the tiktoken BPE (~40 ms), which is why it is not
+/// per-request. The memo is bound to its engine's store, not shared across
+/// stores: a memoised stub quotes a hash that exists only in the store that
+/// archived it, so replaying it for another agent would hand that agent a
+/// hash it cannot retrieve.
 struct Shared {
     engine: CompressEngine,
     min_tokens: usize,
     memo: Memo,
-    fingerprint: u64,
 }
 
-/// Upper bound on memoised verdicts. Values are compressed blocks (a few
-/// KB each), so the worst case is a few tens of MB.
+/// Upper bound on memoised verdicts per store. Values are compressed blocks
+/// (a few KB each), so the worst case is a few tens of MB per store.
 const MEMO_CAPACITY: usize = 8192;
 
-static SHARED: OnceLock<Mutex<Option<Arc<Shared>>>> = OnceLock::new();
+/// Upper bound on stores with a live engine + memo. One per agent that
+/// routes through this gateway, plus the shared store; past this the least
+/// recently used is dropped and rebuilt on its next request. Together with
+/// [`MEMO_CAPACITY`] this bounds the gateway's memo memory.
+const MAX_STORES: usize = 16;
+
+/// Engines keyed by store directory, all built from one config. A changed
+/// fingerprint clears every entry, so an engine and its memo are always
+/// rebuilt together, never one without the other.
+struct Engines {
+    fingerprint: u64,
+    by_store: lru::LruCache<PathBuf, Arc<Shared>>,
+}
+
+static ENGINES: OnceLock<Mutex<Option<Engines>>> = OnceLock::new();
+
+/// The store a request's offloads go to: the agent named by the
+/// `x-mur-agent` header when that agent exists, else the shared store.
+///
+/// The existence check matters: `CompressEngine::new` creates its directory,
+/// so without it a request naming a nonexistent agent would conjure an
+/// `agents/<name>/` home that `mur agent list` then trips over.
+fn store_dir_for(home: &Path, agent: Option<&str>) -> PathBuf {
+    agent
+        .and_then(|a| store_path::agent_store_dir(home, a.trim()))
+        .filter(|dir| dir.parent().is_some_and(Path::is_dir))
+        .unwrap_or_else(|| store_path::shared_store_dir(home))
+}
 
 /// Returns `None` (→ passthrough) when mur config disables compression or
 /// the store can't be opened. Config is re-read every call (it is a
-/// sub-millisecond file read) so edits take effect without a restart; a
-/// changed fingerprint rebuilds engine and memo together, never one
-/// without the other.
-fn shared_engine() -> Option<Arc<Shared>> {
+/// sub-millisecond file read) so edits take effect without a restart.
+fn shared_engine(agent: Option<&str>) -> Option<Arc<Shared>> {
     let home = mur_home()?;
     let cfg = CompressConfig::load(&home);
     if !cfg.enabled || !cfg.auto.enabled {
         return None;
     }
     let fingerprint = config_fingerprint(&cfg);
-    let slot = SHARED.get_or_init(|| Mutex::new(None));
+    let dir = store_dir_for(&home, agent);
+    let slot = ENGINES.get_or_init(|| Mutex::new(None));
     let mut guard = slot.lock().unwrap();
-    if let Some(s) = guard.as_ref()
-        && s.fingerprint == fingerprint
-    {
+    let rebuild = guard.as_ref().is_some_and(|e| e.fingerprint != fingerprint);
+    let engines = match guard.as_mut() {
+        Some(e) if e.fingerprint == fingerprint => e,
+        _ => guard.insert(Engines {
+            fingerprint,
+            by_store: lru::LruCache::new(NonZeroUsize::new(MAX_STORES).unwrap()),
+        }),
+    };
+    if let Some(s) = engines.by_store.get(&dir) {
         return Some(Arc::clone(s));
     }
     let min_tokens = cfg.auto.min_tokens;
-    let engine = CompressEngine::new(home.join("compress"), cfg).ok()?;
+    let per_agent = dir != store_path::shared_store_dir(&home);
+    let cfg = if per_agent {
+        cfg.for_agent_store()
+    } else {
+        cfg
+    };
+    let engine = CompressEngine::new(&dir, cfg).ok()?;
     // One line per (re)build, so cold starts are countable from the log.
-    // Expected once per process; more means the fingerprint moved at runtime.
+    // Expected once per store per process; more means the fingerprint moved
+    // at runtime or more than MAX_STORES agents are routing through here.
     tracing::info!(
         fingerprint,
-        rebuild = guard.is_some(),
+        rebuild,
+        store = %dir.display(),
         "compress engine built"
     );
     let shared = Arc::new(Shared {
         engine,
         min_tokens,
         memo: Memo::new(MEMO_CAPACITY),
-        fingerprint,
     });
-    *guard = Some(Arc::clone(&shared));
+    engines.by_store.put(dir, Arc::clone(&shared));
     Some(shared)
 }
 
@@ -1099,8 +1142,16 @@ pub struct Rewrite {
 }
 
 /// Fail-open entry point for `forward()`. Always logs one summary line.
-pub fn rewrite_request_body(body: &[u8], provider: Provider, client: &str) -> Rewrite {
-    let Some(shared) = shared_engine() else {
+///
+/// `agent` is the `x-mur-agent` header value: offloads go to that agent's
+/// own CCR store when it names an existing agent, else to the shared one.
+pub fn rewrite_request_body(
+    body: &[u8],
+    provider: Provider,
+    client: &str,
+    agent: Option<&str>,
+) -> Rewrite {
+    let Some(shared) = shared_engine(agent) else {
         return Rewrite {
             body: None,
             tokens_saved: 0,
@@ -1121,6 +1172,7 @@ pub fn rewrite_request_body(body: &[u8], provider: Provider, client: &str) -> Re
     summary.took_ms = started.elapsed().as_millis();
     tracing::debug!(
         client,
+        agent = agent.unwrap_or("none"),
         model = %summary.model,
         system_bytes = summary.system_bytes,
         tools_bytes = summary.tools_bytes,
@@ -1153,7 +1205,8 @@ pub fn rewrite_request_body(body: &[u8], provider: Provider, client: &str) -> Re
 /// judged blocks). Costs ~0.15 ms/KB, so callers run it off the request
 /// path and only while the summary is being collected.
 pub fn count_body_tokens(body: &[u8]) -> Option<usize> {
-    let shared = shared_engine()?;
+    // Only the tokenizer is used, which every store's engine shares.
+    let shared = shared_engine(None)?;
     let text = std::str::from_utf8(body).ok()?;
     Some(shared.engine.count_tokens(text))
 }

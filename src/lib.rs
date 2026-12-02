@@ -837,8 +837,10 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     // Attribution for the log lines below: Claude Code identifies itself
     // (`claude-cli/...`), the MUR agent runtime sends no user-agent at all.
     let client = client_label(&parts.headers);
+    let agent = agent_label(&parts.headers);
     let body_bytes = if state.compress && compress::should_compress(path_only, provider) {
-        let rewrite = compress::rewrite_request_body(&body_bytes, provider, &client);
+        let rewrite =
+            compress::rewrite_request_body(&body_bytes, provider, &client, agent.as_deref());
         // Whole-body token count, the denominator the summary line lacks.
         // Tokenising ~1 MB costs ~150 ms of CPU, so it runs off the request
         // path and only under its own flag, never implicitly with DEBUG.
@@ -1916,13 +1918,6 @@ fn has_client_credential(headers: &HeaderMap) -> bool {
     non_empty(headers.get(header::AUTHORIZATION)) || non_empty(headers.get("x-api-key"))
 }
 
-/// Request headers the gateway never copies upstream: hop-by-hop ones, the
-/// two the HTTP client sets itself, and `accept-encoding`. The last is
-/// deliberate: reqwest is built without response decompression, so an
-/// encoded upstream body would reach the usage tap and the Codex translate
-/// path as opaque bytes. Not advertising an encoding makes the upstream
-/// send identity, which every client accepts. Responses here are token
-/// streams of a few KB; the bandwidth is not worth the blind spot.
 /// Which client sent a request: the first product token of its
 /// `user-agent` (`claude-cli/2.1.296 (external, cli)` → `claude-cli`), or
 /// `none` when the header is absent — the MUR agent runtime uses a bare
@@ -1948,11 +1943,34 @@ fn client_label(headers: &HeaderMap) -> String {
     }
 }
 
+/// Which MUR agent sent a request: the `x-mur-agent` header the agent runtime
+/// adds on loopback calls. Selects the CCR store that request's offloads go
+/// to; validated as an agent name before it touches a path
+/// (`store_path::agent_store_dir`), so a bad value only means the shared store.
+fn agent_label(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(mur_compress::store_path::AGENT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Request headers the gateway never copies upstream: hop-by-hop ones, the
+/// two the HTTP client sets itself, `accept-encoding`, and `x-mur-agent`.
+/// `accept-encoding` is deliberate: reqwest is built without response
+/// decompression, so an encoded upstream body would reach the usage tap and
+/// the Codex translate path as opaque bytes. Not advertising an encoding
+/// makes the upstream send identity, which every client accepts. Responses
+/// here are token streams of a few KB; the bandwidth is not worth the blind
+/// spot. `x-mur-agent` is for this gateway only — forwarding it would leak
+/// the user's agent names to the provider.
 fn never_forwarded(name: &HeaderName) -> bool {
     is_hop_by_hop(name)
         || name == "host"
         || name == "content-length"
         || name == header::ACCEPT_ENCODING
+        || name == mur_compress::store_path::AGENT_HEADER
 }
 
 fn is_hop_by_hop(name: &HeaderName) -> bool {
@@ -2015,6 +2033,29 @@ mod tests {
             "anthropic-version"
         )));
         assert!(!never_forwarded(&HeaderName::from_static("accept")));
+    }
+
+    #[test]
+    fn agent_header_is_never_forwarded() {
+        assert!(never_forwarded(&HeaderName::from_static(
+            mur_compress::store_path::AGENT_HEADER
+        )));
+    }
+
+    #[test]
+    fn agent_label_reads_the_trimmed_header() {
+        let mut h = HeaderMap::new();
+        assert_eq!(agent_label(&h), None);
+        h.insert(
+            mur_compress::store_path::AGENT_HEADER,
+            "  ".parse().unwrap(),
+        );
+        assert_eq!(agent_label(&h), None);
+        h.insert(
+            mur_compress::store_path::AGENT_HEADER,
+            " coder ".parse().unwrap(),
+        );
+        assert_eq!(agent_label(&h).as_deref(), Some("coder"));
     }
 
     #[test]

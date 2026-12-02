@@ -165,4 +165,70 @@ async fn all_providers_compress_and_disabled_passthrough() {
         .unwrap();
     assert_eq!(resp_gm.status(), 200);
     mock_gm.assert_async().await;
+
+    // ── x-mur-agent: offloads land in that agent's store, header stays local ──
+    let agent_header = mur_compress::store_path::AGENT_HEADER;
+    let agent_store = mur_home.path().join("agents/coder/compress");
+    std::fs::create_dir_all(agent_store.parent().unwrap()).unwrap();
+    let upstream_ag = MockServer::start_async().await;
+    let leaked = upstream_ag
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/messages")
+                .header_exists(agent_header);
+            then.status(500).body("{}");
+        })
+        .await;
+    let mock_ag = upstream_ag
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/messages")
+                .body_contains("mur_retrieve");
+            then.status(200).body("{}");
+        })
+        .await;
+    let addr_ag = spawn_proxy(upstream_ag.base_url(), true).await;
+    // A different log than the earlier scenarios, so the memo cannot replay a
+    // stub the shared store already holds.
+    let mut body_ag = fat_anthropic_body();
+    body_ag["messages"][0]["content"][0]["content"] =
+        serde_json::Value::String(fat_log().replace("worker", "agent-worker"));
+    let resp_ag = reqwest::Client::new()
+        .post(format!("http://{addr_ag}/v1/messages"))
+        .header(agent_header, "coder")
+        .json(&body_ag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_ag.status(), 200);
+    mock_ag.assert_async().await;
+    assert_eq!(
+        leaked.hits_async().await,
+        0,
+        "x-mur-agent forwarded upstream"
+    );
+    assert!(
+        has_entries(&agent_store),
+        "offload did not land in {}",
+        agent_store.display()
+    );
+
+    // ── x-mur-agent naming no existing agent: shared store, no home conjured ──
+    let resp_ghost = reqwest::Client::new()
+        .post(format!("http://{addr_ag}/v1/messages"))
+        .header(agent_header, "ghost")
+        .json(&body_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_ghost.status(), 200);
+    assert!(!mur_home.path().join("agents/ghost").exists());
+}
+
+/// True when `dir` holds at least one stored entry (anything but `stats.json`).
+fn has_entries(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.filter_map(Result::ok)
+            .any(|e| e.file_name() != "stats.json")
+    })
 }
