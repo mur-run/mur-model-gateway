@@ -168,8 +168,9 @@ async fn all_providers_compress_and_disabled_passthrough() {
 
     // ── x-mur-agent: offloads land in that agent's store, header stays local ──
     let agent_header = mur_compress::store_path::AGENT_HEADER;
-    let agent_store = mur_home.path().join("agents/coder/compress");
-    std::fs::create_dir_all(agent_store.parent().unwrap()).unwrap();
+    let agent_store = mur_home.path().join("compress-agents/coder");
+    // The agent exists (its home), its store not yet: the gateway creates it.
+    std::fs::create_dir_all(mur_home.path().join("agents/coder")).unwrap();
     let upstream_ag = MockServer::start_async().await;
     let leaked = upstream_ag
         .mock_async(|when, then| {
@@ -223,6 +224,7 @@ async fn all_providers_compress_and_disabled_passthrough() {
         .unwrap();
     assert_eq!(resp_ghost.status(), 200);
     assert!(!mur_home.path().join("agents/ghost").exists());
+    assert!(!mur_home.path().join("compress-agents/ghost").exists());
 }
 
 /// True when `dir` holds at least one stored entry (anything but `stats.json`).

@@ -1073,12 +1073,14 @@ static ENGINES: OnceLock<Mutex<Option<Engines>>> = OnceLock::new();
 /// `x-mur-agent` header when that agent exists, else the shared store.
 ///
 /// The existence check matters: `CompressEngine::new` creates its directory,
-/// so without it a request naming a nonexistent agent would conjure an
-/// `agents/<name>/` home that `mur agent list` then trips over.
+/// so without it any header value that is a valid name would conjure a
+/// `compress-agents/<name>/` store no agent owns — and that a future agent of
+/// that name would inherit.
 fn store_dir_for(home: &Path, agent: Option<&str>) -> PathBuf {
     agent
-        .and_then(|a| store_path::agent_store_dir(home, a.trim()))
-        .filter(|dir| dir.parent().is_some_and(Path::is_dir))
+        .map(str::trim)
+        .filter(|a| home.join(store_path::AGENTS_DIR).join(a).is_dir())
+        .and_then(|a| store_path::agent_store_dir(home, a))
         .unwrap_or_else(|| store_path::shared_store_dir(home))
 }
 
