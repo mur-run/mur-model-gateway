@@ -12,6 +12,12 @@ release is worth interrupting a working install for; the ones that are say so.
 
 ## Unreleased
 
+## v0.6.3 — 2026-12-04
+
+**Upgrade: optional** — `mur-compress` now tracks MUR v2.108.0 (was v2.91.9), which
+clears the `mur update` warning about stale mur-compress writers. No behavior
+change in the gateway itself. CI/release macOS runner moved to `macos-15`.
+
 ## v0.6.2 — 2026-10-18
 
 **Upgrade: yes** — if Claude Code rotates its OAuth token while a request is
