@@ -59,7 +59,15 @@ pub const DEFAULT_UPSTREAM_CODEX: &str = "https://chatgpt.com/backend-api/codex"
 pub const DEFAULT_UPSTREAM_CODEX_APIKEY: &str = "https://api.openai.com";
 /// Backward-compatible alias — points to Anthropic.
 pub const DEFAULT_UPSTREAM: &str = DEFAULT_UPSTREAM_ANTHROPIC;
+/// Silence bound on the upstream connection: no bytes for this long and the
+/// request fails. Deliberately NOT a total-request timeout — reqwest's
+/// `.timeout()` runs until the body finishes, so a long non-streaming Opus
+/// answer (25k+ output tokens, several minutes of writing) was cut off at
+/// 600s with nothing wrong. A read timeout resets on every read, so a stream
+/// that keeps producing never trips it.
 pub const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(600);
+/// Bound on establishing the TCP+TLS connection to the upstream.
+pub const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Cap on the request body the gateway buffers before disguising,
 /// compressing, or translating it. Sized off the upstream's own ceiling —
 /// the Messages API takes 32 MB — so the gateway is never the component
@@ -406,7 +414,8 @@ impl AppState {
             upstream_codex: DEFAULT_UPSTREAM_CODEX.to_string(),
             upstream_codex_apikey: DEFAULT_UPSTREAM_CODEX_APIKEY.to_string(),
             client: reqwest::Client::builder()
-                .timeout(UPSTREAM_TIMEOUT)
+                .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+                .read_timeout(UPSTREAM_TIMEOUT)
                 .build()
                 .context("reqwest client")?,
             token_source,
