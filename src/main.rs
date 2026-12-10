@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use mur_model_gateway::{
     AppState, DEFAULT_BIND, DEFAULT_QUEUE_TIMEOUT, DEFAULT_UPSTREAM_ANTHROPIC,
     DEFAULT_UPSTREAM_CODEX, DEFAULT_UPSTREAM_GEMINI, DEFAULT_UPSTREAM_OPENAI, TokenSource,
-    build_router, install,
+    build_router_with_guard, host_guard, install,
 };
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -197,7 +197,23 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(n) = max_concurrency {
         state = state.with_max_concurrency(n);
     }
-    let app = build_router(state);
+    // The gateway injects the user's own subscription credential into any
+    // request that arrives without auth, so a non-loopback bind hands that
+    // credential to the whole network. Refuse unless the operator says so.
+    let loopback = host_guard::is_loopback_bind(&bind);
+    let allow_remote = std::env::var("MUR_MODEL_GATEWAY_ALLOW_REMOTE")
+        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+    if !loopback && !allow_remote {
+        anyhow::bail!(
+            "MUR_MODEL_GATEWAY_BIND={bind} is not a loopback address: anyone who can reach it \
+             could spend your Claude/Codex subscription. Bind 127.0.0.1, or set \
+             MUR_MODEL_GATEWAY_ALLOW_REMOTE=1 if you really mean it."
+        );
+    }
+    if !loopback {
+        tracing::warn!(addr = %bind, "non-loopback bind: Host/Origin guard disabled, credentials are exposed to the network");
+    }
+    let app = build_router_with_guard(state, loopback);
 
     let listener = tokio::net::TcpListener::bind(bind)
         .await
