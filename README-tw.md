@@ -90,6 +90,7 @@ Completions 的 OpenAI client 也能用到 ChatGPT 訂閱：把 model registry �
 | 環境變數 | 預設 | 意義 |
 |---|---|---|
 | `MUR_MODEL_GATEWAY_BIND` | `127.0.0.1:8088` | 監聽位址 |
+| `MUR_MODEL_GATEWAY_ALLOW_REMOTE` | 未設定 | 設成 `1` 才允許非 loopback 的 `BIND`；否則拒絕啟動，因為任何連得到的人都能用你的訂閱。loopback 綁定時，`Host`/`Origin` 不是 loopback 的請求會被拒絕（防 DNS rebinding）。 |
 | `MUR_MODEL_GATEWAY_TOKEN_SOURCE` | `keychain` | `keychain`、`off`、`env:<VAR>`、`file` 或 `file:<path>` |
 | `MUR_MODEL_GATEWAY_TOKEN_SOURCE_CODEX` | `codex` | `/v1/responses` 的憑證來源 — `codex`、`off`、`env:<VAR>` |
 | `MUR_MODEL_GATEWAY_UPSTREAM_ANTHROPIC` | `https://api.anthropic.com` | Anthropic 上游 |

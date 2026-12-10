@@ -17,6 +17,7 @@ pub mod cc_version;
 pub mod codex;
 pub mod compress;
 pub mod disguise;
+pub mod host_guard;
 pub mod install;
 pub mod keychain;
 pub mod oauth_keepalive;
@@ -618,12 +619,26 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     path.is_file()
 }
 
+/// The gateway router with the loopback `Host`/`Origin` guard on (see
+/// [`host_guard`]). This is what every caller wants unless the operator has
+/// explicitly opted into serving non-loopback hosts.
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
+    build_router_with_guard(state, true)
+}
+
+/// Like [`build_router`], with the guard switchable. `guard = false` is only for
+/// a deliberate non-loopback bind (`MUR_MODEL_GATEWAY_ALLOW_REMOTE=1`).
+pub fn build_router_with_guard(state: AppState, guard: bool) -> Router {
+    let router = Router::new()
         .route("/__mur/health", axum::routing::get(health))
         .route("/", any(proxy))
         .route("/{*tail}", any(proxy))
-        .with_state(state)
+        .with_state(state);
+    if guard {
+        router.layer(axum::middleware::from_fn(host_guard::guard))
+    } else {
+        router
+    }
 }
 
 /// Loopback readiness for MUR Hub. `codexCredential` is exactly `chatgpt` /

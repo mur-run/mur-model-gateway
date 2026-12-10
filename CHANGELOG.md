@@ -12,6 +12,15 @@ release is worth interrupting a working install for; the ones that are say so.
 
 ## Unreleased
 
+### Security
+
+- Requests whose `Host` or `Origin` header is not loopback are now rejected
+  with 403. This blocks DNS-rebinding and cross-origin browser requests that
+  would otherwise have had your subscription credential attached. CLI clients
+  (Claude Code, curl, SDKs) send no `Origin` and are unaffected.
+- A non-loopback `MUR_MODEL_GATEWAY_BIND` now refuses to start unless
+  `MUR_MODEL_GATEWAY_ALLOW_REMOTE=1` is set.
+
 ## v0.6.3 — 2026-12-04
 
 **Upgrade: optional** — `mur-compress` now tracks MUR v2.108.0 (was v2.91.9), which

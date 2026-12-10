@@ -114,6 +114,7 @@ Codex CLI itself).
 | Env var | Default | Meaning |
 |---|---|---|
 | `MUR_MODEL_GATEWAY_BIND` | `127.0.0.1:8088` | Listen address |
+| `MUR_MODEL_GATEWAY_ALLOW_REMOTE` | unset | Set to `1` to allow a non-loopback `BIND`. Without it the gateway refuses to start, because any reachable client could use your subscription. Loopback binds also reject requests whose `Host`/`Origin` is not loopback (DNS-rebinding defence). |
 | `MUR_MODEL_GATEWAY_TOKEN_SOURCE` | `keychain` | `keychain`, `off`, `env:<VAR>`, `file`, or `file:<path>` |
 | `MUR_MODEL_GATEWAY_TOKEN_SOURCE_CODEX` | `codex` | Credential source for `/v1/responses` — `codex`, `off`, `env:<VAR>` |
 | `MUR_MODEL_GATEWAY_UPSTREAM_ANTHROPIC` | `https://api.anthropic.com` | Anthropic upstream |
