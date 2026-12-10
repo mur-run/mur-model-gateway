@@ -96,6 +96,7 @@ say who sent a request and why a prompt-cache write happened. Re-run
   counts, off the request path. Off by default: about 150 ms CPU per MB.
 
 ### Changed
+- `Cargo.lock` is now committed and every CI/release/`setup.sh` build uses `--locked`, so shipped binaries match the reviewed dependency set. CI gains a `cargo audit` job.
 - `keyring` is now a non-macOS-only dependency (macOS reads the keychain via `security(1)`), dropping its unused `apple-native` backend from macOS builds.
 - Credential resolution (keychain / credentials file / Codex) now runs on the blocking pool too, so a cache miss that shells out to `security` or waits on another request's refresh no longer stalls an async worker.
 
