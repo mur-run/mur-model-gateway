@@ -332,3 +332,6 @@ First public release.
   Windows (Task Scheduler).
 - Signed macOS builds with a stable identifier, so the keychain grant survives
   a rebuild (#1).
+
+### Changed
+- Request compression now runs on the blocking thread pool (`spawn_blocking`) so tree-sitter/tokenizer work no longer stalls other streaming responses. A failed compression task forwards the original body.

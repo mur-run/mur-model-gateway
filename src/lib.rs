@@ -863,8 +863,27 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     let client = client_label(&parts.headers);
     let agent = agent_label(&parts.headers);
     let body_bytes = if state.compress && compress::should_compress(path_only, provider) {
-        let rewrite =
-            compress::rewrite_request_body(&body_bytes, provider, &client, agent.as_deref());
+        // CPU-bound (tree-sitter, tokenizer, CCR store writes): run it on
+        // the blocking pool so it never stalls streaming responses on the
+        // async workers. A panicked/cancelled task fails open to the original.
+        let rewrite = {
+            let body = body_bytes.clone();
+            let (client, agent) = (client.clone(), agent.clone());
+            match tokio::task::spawn_blocking(move || {
+                compress::rewrite_request_body(&body, provider, &client, agent.as_deref())
+            })
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, "compress task failed; forwarding original");
+                    compress::Rewrite {
+                        body: None,
+                        tokens_saved: 0,
+                    }
+                }
+            }
+        };
         // Whole-body token count, the denominator the summary line lacks.
         // Tokenising ~1 MB costs ~150 ms of CPU, so it runs off the request
         // path and only under its own flag, never implicitly with DEBUG.
