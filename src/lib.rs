@@ -285,6 +285,37 @@ impl TokenSource {
     /// `Ok(Some)` → token available, disguise applies.
     /// `Ok(None)` → no token, passthrough.
     /// `Err` → backend error, passthrough with a warning logged by the caller.
+    /// [`resolve`](Self::resolve) off the async workers. A cache miss can run
+    /// `security` (or wait on another caller's refresh behind a
+    /// `std::sync::Mutex`); doing that on a tokio worker stalls every stream
+    /// scheduled there. A panicked task surfaces as a backend error, which
+    /// callers already treat as "pass through".
+    pub async fn resolve_async(&self) -> Result<Option<String>, keychain::KeychainError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.resolve())
+            .await
+            .unwrap_or_else(|e| {
+                Err(keychain::KeychainError::Backend(format!(
+                    "resolve task failed: {e}"
+                )))
+            })
+    }
+
+    /// [`resolve_credential`](Self::resolve_credential) off the async workers;
+    /// see [`resolve_async`](Self::resolve_async).
+    pub async fn resolve_credential_async(
+        &self,
+    ) -> Result<Option<keychain::OauthCredential>, keychain::KeychainError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.resolve_credential())
+            .await
+            .unwrap_or_else(|e| {
+                Err(keychain::KeychainError::Backend(format!(
+                    "resolve task failed: {e}"
+                )))
+            })
+    }
+
     pub fn resolve(&self) -> Result<Option<String>, keychain::KeychainError> {
         match self {
             TokenSource::Keychain | TokenSource::CredentialsFile(_) => {
@@ -656,7 +687,7 @@ async fn health(State(state): State<AppState>) -> axum::Json<serde_json::Value> 
     };
     // Same memoised read `forward()` uses (keychain::CACHE_TTL), so polling
     // health adds no keychain traffic. A kind, never a token or expiry.
-    let claude = match state.token_source.resolve_credential() {
+    let claude = match state.token_source.resolve_credential_async().await {
         Ok(Some(_)) => "oauth",
         _ => "missing",
     };
@@ -815,7 +846,7 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
                     }
                     cred
                 }
-                other => match other.resolve() {
+                other => match other.resolve_async().await {
                     Ok(Some(tok)) => Some(codex::CodexCredential::OAuth {
                         access_token: tok,
                         account_id: None,
@@ -975,7 +1006,7 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         } else if extract_oauth_shape_token(&parts.headers).is_some() {
             // Mode 1: client signals OAuth intent (sk-ant-oat*) — use the fresh
             // Keychain token instead of the client's copy, which may be stale.
-            match state.token_source.resolve() {
+            match state.token_source.resolve_async().await {
                 Ok(token) => token,
                 Err(e) => {
                     tracing::warn!(error = %e, "token source failed, passing through");
@@ -986,7 +1017,7 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
             && !parts.headers.contains_key("x-api-key")
         {
             // Mode 2: no auth on inbound, resolve from TokenSource.
-            match state.token_source.resolve() {
+            match state.token_source.resolve_async().await {
                 Ok(token) => token,
                 Err(e) => {
                     tracing::warn!(error = %e, "token source failed, passing through");
@@ -1207,7 +1238,7 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
                  dropped the cached copy so the next request re-reads it"
             );
         }
-        Some(anthropic_credential_expiry(anthropic_source))
+        Some(anthropic_credential_expiry(anthropic_source).await)
     } else {
         None
     };
@@ -1763,9 +1794,10 @@ fn codex_retry_eligible(
 /// `~/.claude/.credentials.json` and there may be no keychain backend to
 /// read — the expiry would come back unknown on every request and the probe
 /// would fire on every 401.
-fn anthropic_credential_expiry(source: &TokenSource) -> Option<i64> {
+async fn anthropic_credential_expiry(source: &TokenSource) -> Option<i64> {
     source
-        .resolve_credential()
+        .resolve_credential_async()
+        .await
         .ok()
         .flatten()
         .and_then(|c| c.expires_at_ms)

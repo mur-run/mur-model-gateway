@@ -96,6 +96,7 @@ say who sent a request and why a prompt-cache write happened. Re-run
   counts, off the request path. Off by default: about 150 ms CPU per MB.
 
 ### Changed
+- Credential resolution (keychain / credentials file / Codex) now runs on the blocking pool too, so a cache miss that shells out to `security` or waits on another request's refresh no longer stalls an async worker.
 
 - The compression engine is built once and shared across requests, and
   per-block verdicts and stale stubs are memoised. Claude Code resends the
