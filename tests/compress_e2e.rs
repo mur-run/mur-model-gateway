@@ -243,8 +243,16 @@ async fn all_providers_compress_and_disabled_passthrough() {
         .await;
     let mock_nr = upstream_nr
         .mock_async(|when, then| {
+            // Reject a leak here too: otherwise a leaked header with a full
+            // body matches both mocks and the outcome hinges on which one
+            // httpmock picks. (httpmock 0.7 has no `header_missing`.)
             when.method(POST)
                 .path("/v1/messages")
+                .matches(|req| {
+                    !req.headers.iter().flatten().any(|(k, _)| {
+                        k.eq_ignore_ascii_case(mur_compress::store_path::RETRIEVABLE_HEADER)
+                    })
+                })
                 .json_body(body_nr.clone());
             then.status(200).body("{}");
         })
@@ -257,17 +265,19 @@ async fn all_providers_compress_and_disabled_passthrough() {
         .send()
         .await
         .unwrap();
+    // Leak first: a leaked header also fails the status check below, and
+    // that message would blame the body.
+    assert_eq!(
+        leaked_nr.hits_async().await,
+        0,
+        "x-mur-retrievable forwarded upstream"
+    );
     assert_eq!(
         resp_nr.status(),
         200,
         "tool output was not forwarded in full"
     );
     mock_nr.assert_async().await;
-    assert_eq!(
-        leaked_nr.hits_async().await,
-        0,
-        "x-mur-retrievable forwarded upstream"
-    );
 
     // ── x-mur-retrievable not valid UTF-8: unreadable means compress ──
     let mut body_bad = fat_anthropic_body();
