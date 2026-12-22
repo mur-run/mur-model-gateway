@@ -847,10 +847,12 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     // (`claude-cli/...`), the MUR agent runtime sends no user-agent at all.
     let client = client_label(&parts.headers);
     let agent = agent_label(&parts.headers);
-    let body_bytes = if state.compress
+    // One decision, read twice: the rewrite below and the cache trace's
+    // `compress_on` must agree on whether this request was compressed.
+    let compress_on = state.compress
         && compress::should_compress(path_only, provider)
-        && may_offload(&parts.headers)
-    {
+        && may_offload(&parts.headers);
+    let body_bytes = if compress_on {
         let rewrite =
             compress::rewrite_request_body(&body_bytes, provider, &client, agent.as_deref());
         // Whole-body token count, the denominator the summary line lacks.
@@ -989,7 +991,6 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         && cache_trace::applies(path_only)
         && tracing::enabled!(tracing::Level::DEBUG)
     {
-        let compress_on = state.compress && compress::should_compress(path_only, provider);
         cache_trace::on_send(
             &state.cache_trace,
             &client,

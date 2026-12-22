@@ -225,6 +225,76 @@ async fn all_providers_compress_and_disabled_passthrough() {
     assert_eq!(resp_ghost.status(), 200);
     assert!(!mur_home.path().join("agents/ghost").exists());
     assert!(!mur_home.path().join("compress-agents/ghost").exists());
+
+    // ── x-mur-retrievable: 0 (#2951): full tool output, header stays local ──
+    let retr_header = mur_compress::store_path::RETRIEVABLE_HEADER;
+    // Fresh content again, so a hit can only come from forwarding in full.
+    let mut body_nr = fat_anthropic_body();
+    body_nr["messages"][0]["content"][0]["content"] =
+        serde_json::Value::String(fat_log().replace("worker", "noretr-worker"));
+    let upstream_nr = MockServer::start_async().await;
+    let leaked_nr = upstream_nr
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/messages")
+                .header_exists(retr_header);
+            then.status(500).body("{}");
+        })
+        .await;
+    let mock_nr = upstream_nr
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/messages")
+                .json_body(body_nr.clone());
+            then.status(200).body("{}");
+        })
+        .await;
+    let addr_nr = spawn_proxy(upstream_nr.base_url(), true).await;
+    let resp_nr = reqwest::Client::new()
+        .post(format!("http://{addr_nr}/v1/messages"))
+        .header(retr_header, mur_compress::store_path::RETRIEVABLE_NO)
+        .json(&body_nr)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp_nr.status(),
+        200,
+        "tool output was not forwarded in full"
+    );
+    mock_nr.assert_async().await;
+    assert_eq!(
+        leaked_nr.hits_async().await,
+        0,
+        "x-mur-retrievable forwarded upstream"
+    );
+
+    // ── x-mur-retrievable not valid UTF-8: unreadable means compress ──
+    let mut body_bad = fat_anthropic_body();
+    body_bad["messages"][0]["content"][0]["content"] =
+        serde_json::Value::String(fat_log().replace("worker", "badhdr-worker"));
+    let upstream_bad = MockServer::start_async().await;
+    let mock_bad = upstream_bad
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/messages")
+                .body_contains("mur_retrieve");
+            then.status(200).body("{}");
+        })
+        .await;
+    let addr_bad = spawn_proxy(upstream_bad.base_url(), true).await;
+    let resp_bad = reqwest::Client::new()
+        .post(format!("http://{addr_bad}/v1/messages"))
+        .header(
+            retr_header,
+            reqwest::header::HeaderValue::from_bytes(&[0xff, b'0']).unwrap(),
+        )
+        .json(&body_bad)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_bad.status(), 200, "unreadable header did not compress");
+    mock_bad.assert_async().await;
 }
 
 /// True when `dir` holds at least one stored entry (anything but `stats.json`).
