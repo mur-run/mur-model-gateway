@@ -236,6 +236,37 @@ key and set the timestamp. `*_ttl_left_ms=-` with in-flight above zero is
 legitimate: it is the race the `concurrent` bucket names. If a key ever
 changes, re-verify the invariant.
 
+### Resume `resume=`
+
+What the client was waiting for before it sent this request, read from the
+last entry of `messages` alone:
+
+- `tool`: its `content` holds at least one `tool_result` block, whatever
+  else is in it. A user message typed while a tool ran is merged into the
+  same entry by the runtime, and the wait was still the tool's.
+- `user`: any other last entry, including a string `content`, an entry
+  with `role: assistant` (a prefill), and one whose shape is not valid.
+- `-`: `messages` is absent, empty, or not an array.
+
+Known limits: waiting for a tool approval reads as `tool`, and a turn
+started by a schedule reads as `user`; the body cannot tell them apart.
+
+The idle time beside it is `prefix_seen_ago_ms`. Conversations sharing a
+prefix refresh the same entry, so it is a lower bound on the time since this
+conversation's own previous **send**: long gaps can be missed, never
+invented. It is not the length of the wait `resume` names. It runs from send
+to send, so it also holds the previous reply's generation: a six-minute reply
+followed by a two-second tool reads as `tool`, `5-15m`. That is the right
+clock for cache expiry, which also runs from the send, and the wrong one for
+how long tools or people take.
+
+`prefix_seen_ago_ms=-` does not mean a new conversation. It means the tracker
+holds no entry for the prefix: a prefix not sent before, a gateway restart,
+an evicted entry, or a request with no prefix breakpoint.
+
+A per-conversation time is not derived from the first message, because the
+runtime drops the oldest turns of a long history and the key would change.
+
 ### Cold start, avoidable, buckets
 
 The report counts a response as a **cold start** when `read=0` and
@@ -400,7 +431,7 @@ have not yet reported `begun`.
 ### Line format
 
 ```
-cache trace client=claude-cli model=claude-opus-5-5 req_id=msg_01… status=200 streaming=true compress_on=1 tools_count=38 system_blocks=3 msgs=27 tools_bytes=30534 system_bytes=4120 bp_bytes=34654 prefix_bytes=34654 span_bytes=61200 ctx_fp=… tools_fp=9f3a… system_fp=… prefix_fp=… bp=tools:none,system:last,msgs:last ttl=5m bp_ttls=5m ttl_max=5m input=1200 read=0 creation=142579 creation_5m=142579 creation_1h=0 diverged=system:0@45 prefix_seen_ago_ms=- prefix_ttl_left_ms=- tools_seen_ago_ms=4210 tools_ttl_left_ms=295790 inflight_same_prefix=0 inflight_same_tools=0
+cache trace client=claude-cli model=claude-opus-5-5 req_id=msg_01… status=200 streaming=true compress_on=1 tools_count=38 system_blocks=3 msgs=27 tools_bytes=30534 system_bytes=4120 bp_bytes=34654 prefix_bytes=34654 span_bytes=61200 ctx_fp=… tools_fp=9f3a… system_fp=… prefix_fp=… bp=tools:none,system:last,msgs:last ttl=5m bp_ttls=5m ttl_max=5m input=1200 read=0 creation=142579 creation_5m=142579 creation_1h=0 diverged=system:0@45 prefix_seen_ago_ms=- prefix_ttl_left_ms=- tools_seen_ago_ms=4210 tools_ttl_left_ms=295790 inflight_same_prefix=0 inflight_same_tools=0 resume=user
 ```
 
 | field | source | notes |
@@ -420,6 +451,7 @@ cache trace client=claude-cli model=claude-opus-5-5 req_id=msg_01… status=200 
 | `input` `read` `creation` | `usage.input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` | `-` when no usage was seen |
 | `creation_5m` `creation_1h` | `usage.cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` | `-` when the `cache_creation` object is absent |
 | `diverged` `prefix_seen_ago_ms` `prefix_ttl_left_ms` `tools_seen_ago_ms` `tools_ttl_left_ms` `inflight_same_prefix` `inflight_same_tools` | Definitions | |
+| `resume` | Definitions, Resume | last on the line; absent from logs written before it existed |
 
 Hashes, sizes and offsets only; no block content is ever logged.
 
@@ -508,7 +540,15 @@ empty match. Only `cache trace` lines are read. Output, one section per
 4. **B1 target**: the tools line as defined (count, raw `creation`,
    `tools_est`, weighted at `b1_ttl`), its per-bucket breakdown, the
    overlap with line 3, and the model's smallest and median `tools_bytes`.
-5. **Sanity**: lines where `ttl` is not the last element of `bp_ttls`
+5. **Resume by idle time**: every line with usage, cold or not, grouped by
+   `resume` (`unknown` when the field is absent or `-`) and by
+   `prefix_seen_ago_ms`: `new` (`-`), `<5m`, `5-15m`, `15-60m`, `>=60m`,
+   each lower bound inclusive, or `unknown` when that field is absent.
+   The section is left out for a model with no usage. Count, raw `creation`, raw `read`, and share
+   of the model's `creation`. Empty rows are omitted. The `creation` of a
+   row is an upper bound on what keeping the cache warm would save, since
+   it includes content that was new anyway.
+6. **Sanity**: lines where `ttl` is not the last element of `bp_ttls`
    (expect 0), lines where `bp_ttls` has `5m` before `1h` (expect 0), lines
    where `prefix_bytes > span_bytes` (expect 0), lines where `ttl=1h` yet
    `creation_1h=0` with `creation>0`, or `ttl_max=5m` yet `creation_1h>0`
@@ -610,6 +650,11 @@ column.
   rollback in both tables (single failure, consecutive failures, the
   documented F1/S2 boundary), and a failed writer never raises
   `readable_until`.
+- **Resume**: unit tests for a tool result, a tool result followed by text,
+  an older tool result behind a new user turn, a string `content`, and
+  absent, empty or malformed `messages`; the report on `resume.log` covers
+  both values, every idle band with its boundaries, lines without either
+  field, and lines without usage.
 - **`lib.rs` tap tests**: extend the `message_start` fixture with `id`,
   `model` and a nested `cache_creation` object; assert the four new
   `UpstreamUsage` fields for SSE and for a JSON body; `Absent` and the

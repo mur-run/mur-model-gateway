@@ -8,10 +8,14 @@
 use std::process::Command;
 
 fn run(env_client: Option<&str>) -> String {
+    run_on("sample.log", env_client)
+}
+
+fn run_on(fixture: &str, env_client: Option<&str>) -> String {
     let root = env!("CARGO_MANIFEST_DIR");
     let mut cmd = Command::new("bash");
     cmd.arg(format!("{root}/scripts/cache-trace-report.sh"))
-        .arg(format!("{root}/tests/fixtures/cache-trace/sample.log"));
+        .arg(format!("{root}/tests/fixtures/cache-trace/{fixture}"));
     if let Some(c) = env_client {
         cmd.env("MUR_REPORT_CLIENT", c);
     }
@@ -63,6 +67,52 @@ fn buckets_estimates_and_sanity_from_the_fixture() {
     let opus = text.find("== model claude-opus-5-5 ==").unwrap();
     let sonnet = text.find("== model claude-sonnet-5-5 ==").unwrap();
     assert!(opus < sonnet, "models are printed in name order");
+}
+
+/// Creation totals 10000, so each share reads straight off the fixture.
+#[test]
+fn resume_rows_split_by_idle_time() {
+    let text = run_on("resume.log", None);
+    let rows: Vec<&str> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("resume by idle"))
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "  tool     <5m     n=1  creation=100  read=9000  (1.0% of creation)",
+            "  tool     5-15m   n=2  creation=3000  read=500  (30.0% of creation)",
+            "  tool     unknown n=1  creation=0  read=600  (0.0% of creation)",
+            "  user     new     n=1  creation=1000  read=0  (10.0% of creation)",
+            "  user     15-60m  n=2  creation=2000  read=0  (20.0% of creation)",
+            "  user     >=60m   n=1  creation=3000  read=0  (30.0% of creation)",
+            "  unknown  <5m     n=2  creation=900  read=15000  (9.0% of creation)",
+        ],
+        "{text}"
+    );
+}
+
+/// The fixture has a `tool` line at 400 s with no usage (it must not reach the
+/// 5-15m row above) and a model whose only line has none.
+#[test]
+fn lines_without_usage_stay_out_of_the_resume_rows() {
+    let text = run_on("resume.log", None);
+    assert!(
+        text.contains("lines             11  with usage 10 "),
+        "{text}"
+    );
+    assert!(text.contains("== model claude-sonnet-5-5 =="), "{text}");
+    assert_eq!(text.matches("resume by idle").count(), 1, "{text}");
+}
+
+#[test]
+fn a_log_without_the_field_is_all_unknown() {
+    let text = run(None);
+    assert!(text.contains("  unknown  "), "{text}");
+    assert!(!text.contains("  tool     "), "{text}");
+    assert!(!text.contains("  user     "), "{text}");
 }
 
 #[test]
