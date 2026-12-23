@@ -244,16 +244,27 @@ last entry of `messages` alone:
 - `tool`: its `content` holds at least one `tool_result` block, whatever
   else is in it. A user message typed while a tool ran is merged into the
   same entry by the runtime, and the wait was still the tool's.
-- `user`: any other last entry, including a string `content`.
-- `-`: `messages` is absent or empty.
+- `user`: any other last entry, including a string `content`, an entry
+  with `role: assistant` (a prefill), and one whose shape is not valid.
+- `-`: `messages` is absent, empty, or not an array.
 
 Known limits: waiting for a tool approval reads as `tool`, and a turn
 started by a schedule reads as `user`; the body cannot tell them apart.
 
 The idle time beside it is `prefix_seen_ago_ms`. Conversations sharing a
-prefix refresh the same entry, so it is a lower bound on how long this
-conversation was idle: long gaps can be missed, never invented. A
-per-conversation time is not derived from the first message, because the
+prefix refresh the same entry, so it is a lower bound on the time since this
+conversation's own previous **send**: long gaps can be missed, never
+invented. It is not the length of the wait `resume` names. It runs from send
+to send, so it also holds the previous reply's generation: a six-minute reply
+followed by a two-second tool reads as `tool`, `5-15m`. That is the right
+clock for cache expiry, which also runs from the send, and the wrong one for
+how long tools or people take.
+
+`prefix_seen_ago_ms=-` does not mean a new conversation. It means the tracker
+holds no entry for the prefix: a prefix not sent before, a gateway restart,
+an evicted entry, or a request with no prefix breakpoint.
+
+A per-conversation time is not derived from the first message, because the
 runtime drops the oldest turns of a long history and the key would change.
 
 ### Cold start, avoidable, buckets
@@ -532,7 +543,8 @@ empty match. Only `cache trace` lines are read. Output, one section per
 5. **Resume by idle time**: every line with usage, cold or not, grouped by
    `resume` (`unknown` when the field is absent or `-`) and by
    `prefix_seen_ago_ms`: `new` (`-`), `<5m`, `5-15m`, `15-60m`, `>=60m`,
-   each lower bound inclusive. Count, raw `creation`, raw `read`, and share
+   each lower bound inclusive, or `unknown` when that field is absent.
+   The section is left out for a model with no usage. Count, raw `creation`, raw `read`, and share
    of the model's `creation`. Empty rows are omitted. The `creation` of a
    row is an upper bound on what keeping the cache warm would save, since
    it includes content that was new anyway.
@@ -640,8 +652,9 @@ column.
   `readable_until`.
 - **Resume**: unit tests for a tool result, a tool result followed by text,
   an older tool result behind a new user turn, a string `content`, and
-  absent or empty `messages`; the report on `resume.log` covers both
-  values, every idle band with its boundaries, and lines without the field.
+  absent, empty or malformed `messages`; the report on `resume.log` covers
+  both values, every idle band with its boundaries, lines without either
+  field, and lines without usage.
 - **`lib.rs` tap tests**: extend the `message_start` fixture with `id`,
   `model` and a nested `cache_creation` object; assert the four new
   `UpstreamUsage` fields for SSE and for a JSON body; `Absent` and the

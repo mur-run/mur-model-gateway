@@ -84,6 +84,7 @@ fn resume_rows_split_by_idle_time() {
         [
             "  tool     <5m     n=1  creation=100  read=9000  (1.0% of creation)",
             "  tool     5-15m   n=2  creation=3000  read=500  (30.0% of creation)",
+            "  tool     unknown n=1  creation=0  read=600  (0.0% of creation)",
             "  user     new     n=1  creation=1000  read=0  (10.0% of creation)",
             "  user     15-60m  n=2  creation=2000  read=0  (20.0% of creation)",
             "  user     >=60m   n=1  creation=3000  read=0  (30.0% of creation)",
@@ -91,6 +92,19 @@ fn resume_rows_split_by_idle_time() {
         ],
         "{text}"
     );
+}
+
+/// The fixture has a `tool` line at 400 s with no usage (it must not reach the
+/// 5-15m row above) and a model whose only line has none.
+#[test]
+fn lines_without_usage_stay_out_of_the_resume_rows() {
+    let text = run_on("resume.log", None);
+    assert!(
+        text.contains("lines             11  with usage 10 "),
+        "{text}"
+    );
+    assert!(text.contains("== model claude-sonnet-5-5 =="), "{text}");
+    assert_eq!(text.matches("resume by idle").count(), 1, "{text}");
 }
 
 #[test]

@@ -15,8 +15,9 @@ release is worth interrupting a working install for; the ones that are say so.
 ### Added
 
 - `cache trace` lines end with `resume=tool|user`: whether the client had been
-  waiting for a tool or for a new turn. `scripts/cache-trace-report.sh` breaks
-  cache writes down by it and by idle time; older logs show as `unknown`.
+  waiting for a tool or for a new turn (`-` when there are no messages).
+  `scripts/cache-trace-report.sh` breaks cache writes down by it and by idle
+  time; older logs show as `unknown`.
 
 ## v0.6.6 — 2026-12-23
 

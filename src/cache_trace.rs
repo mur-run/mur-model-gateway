@@ -608,6 +608,26 @@ mod analysis_tests {
         );
         assert_eq!(of(vec![]), None);
         assert_eq!(analyze(br#"{"model":"m"}"#).unwrap().resume, None);
+        assert_eq!(of(vec![msg("assistant", "prefill")]), Some("user"));
+    }
+
+    #[test]
+    fn resume_survives_malformed_messages() {
+        for m in [json!("text"), json!({"a": 1}), json!(7), json!(null)] {
+            let b = json!({"model": "m", "messages": m}).to_string();
+            assert_eq!(analyze(b.as_bytes()).unwrap().resume, None, "{b}");
+        }
+        for last in [
+            json!(null),
+            json!("text"),
+            json!({"role": "user"}),
+            json!({"role": "user", "content": null}),
+            json!({"role": "user", "content": {"type": "tool_result"}}),
+            json!({"role": "user", "content": [null, 3, "x", {"type": 5}]}),
+        ] {
+            let b = json!({"model": "m", "messages": [last]}).to_string();
+            assert_eq!(analyze(b.as_bytes()).unwrap().resume, Some("user"), "{b}");
+        }
     }
 
     #[test]
