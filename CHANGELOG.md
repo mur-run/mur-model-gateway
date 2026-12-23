@@ -12,6 +12,14 @@ release is worth interrupting a working install for; the ones that are say so.
 
 ## Unreleased
 
+## v0.6.6 — 2026-12-23
+
+**Upgrade: yes** — the gateway now rejects requests that did not come from this
+machine's own clients, so a web page can no longer reach your subscription
+credential through it. If you bind to a non-loopback address on purpose, set
+`MUR_MODEL_GATEWAY_ALLOW_REMOTE=1` first or the gateway will not start. Re-run
+`setup.sh` / `install-release.sh`.
+
 ### Security
 
 - Requests whose `Host` or `Origin` header is not loopback are now rejected
