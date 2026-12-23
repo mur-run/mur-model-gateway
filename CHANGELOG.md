@@ -10,7 +10,10 @@ nothing until the service restarts, which both scripts do for you.
 The **Upgrade** line on each release says who actually needs it. Not every
 release is worth interrupting a working install for; the ones that are say so.
 
-## Unreleased
+## v0.6.7 — 2026-12-24
+
+**Upgrade: optional** — only adds a field to the `cache trace` debug log and a
+breakdown to its report. Requests are forwarded exactly as before.
 
 ### Added
 
