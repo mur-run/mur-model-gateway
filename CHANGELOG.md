@@ -12,6 +12,14 @@ release is worth interrupting a working install for; the ones that are say so.
 
 ## Unreleased
 
+## v0.6.5 — 2026-12-23
+
+**Upgrade: yes, if you run with `compress` on** — a request that carries
+`x-mur-retrievable: 0` (the agent has no way to fetch offloaded content back)
+now keeps its tool output in full instead of having it offloaded
+(mur-run/mur#2951). The header is never forwarded upstream. `mur-compress` now
+tracks MUR v2.113.0.
+
 ## v0.6.3 — 2026-12-04
 
 **Upgrade: optional** — `mur-compress` now tracks MUR v2.108.0 (was v2.91.9), which
