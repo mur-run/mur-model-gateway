@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test
+      - run: cargo test --locked
 
   build-macos:
     needs: test
@@ -43,8 +43,8 @@ jobs:
 
       - name: Build universal binary
         run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
           lipo -create \
             target/aarch64-apple-darwin/release/$BIN \
             target/x86_64-apple-darwin/release/$BIN \
@@ -122,7 +122,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Package
         run: |
           VERSION=${GITHUB_REF_NAME#v}
@@ -144,7 +144,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
       # Unsigned — Windows code signing needs an EV/OV cert we don't have yet;
       # SmartScreen may warn on first download, normal for OSS binaries.
       - name: Package

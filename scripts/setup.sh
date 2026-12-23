@@ -252,11 +252,11 @@ cd "$REPO_ROOT"
 if [[ "$MUSL" == 1 ]]; then
   MUSL_TARGET=x86_64-unknown-linux-musl
   log "building mur-model-gateway (release, static $MUSL_TARGET)"
-  if ! command -v cargo >/dev/null 2>&1 || ! cargo build --release --target "$MUSL_TARGET"; then
+  if ! command -v cargo >/dev/null 2>&1 || ! cargo build --locked --release --target "$MUSL_TARGET"; then
     if command -v docker >/dev/null 2>&1; then
       log "cargo unavailable or musl build failed → building via Docker (rust:1.91-bookworm)"
       docker run --rm -v "$REPO_ROOT":/src -w /src rust:1.91-bookworm bash -c \
-        "rustup target add $MUSL_TARGET && apt-get update -qq && apt-get install -y -qq musl-tools && cargo build --release --target $MUSL_TARGET"
+        "rustup target add $MUSL_TARGET && apt-get update -qq && apt-get install -y -qq musl-tools && cargo build --locked --release --target $MUSL_TARGET"
     else
       err "musl build failed and no docker available. On a glibc host you need:"
       err "  rustup target add $MUSL_TARGET && apt-get install musl-tools"
@@ -266,7 +266,7 @@ if [[ "$MUSL" == 1 ]]; then
   BUILD_OUT="$REPO_ROOT/target/$MUSL_TARGET/release/mur-model-gateway"
 else
   log "building mur-model-gateway (release)"
-  cargo build --release
+  cargo build --locked --release
   BUILD_OUT="$REPO_ROOT/target/release/mur-model-gateway"
 fi
 
