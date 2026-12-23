@@ -847,7 +847,12 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     // (`claude-cli/...`), the MUR agent runtime sends no user-agent at all.
     let client = client_label(&parts.headers);
     let agent = agent_label(&parts.headers);
-    let body_bytes = if state.compress && compress::should_compress(path_only, provider) {
+    // One decision, read twice: the rewrite below and the cache trace's
+    // `compress_on` must agree on whether this request was compressed.
+    let compress_on = state.compress
+        && compress::should_compress(path_only, provider)
+        && may_offload(&parts.headers);
+    let body_bytes = if compress_on {
         let rewrite =
             compress::rewrite_request_body(&body_bytes, provider, &client, agent.as_deref());
         // Whole-body token count, the denominator the summary line lacks.
@@ -986,7 +991,6 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         && cache_trace::applies(path_only)
         && tracing::enabled!(tracing::Level::DEBUG)
     {
-        let compress_on = state.compress && compress::should_compress(path_only, provider);
         cache_trace::on_send(
             &state.cache_trace,
             &client,
@@ -1965,8 +1969,21 @@ fn agent_label(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether this request's tool output may be offloaded: `false` only when the
+/// agent runtime said `x-mur-retrievable: 0` — the agent has no way to read an
+/// offloaded hash back (#2951), so its tool output is forwarded in full. An
+/// absent or unreadable header keeps compression on (Claude Code, older runtimes).
+fn may_offload(headers: &HeaderMap) -> bool {
+    mur_compress::store_path::may_offload(
+        headers
+            .get(mur_compress::store_path::RETRIEVABLE_HEADER)
+            .and_then(|v| v.to_str().ok()),
+    )
+}
+
 /// Request headers the gateway never copies upstream: hop-by-hop ones, the
-/// two the HTTP client sets itself, `accept-encoding`, and `x-mur-agent`.
+/// two the HTTP client sets itself, `accept-encoding`, `x-mur-agent` and
+/// `x-mur-retrievable`.
 /// `accept-encoding` is deliberate: reqwest is built without response
 /// decompression, so an encoded upstream body would reach the usage tap and
 /// the Codex translate path as opaque bytes. Not advertising an encoding
@@ -1980,6 +1997,7 @@ fn never_forwarded(name: &HeaderName) -> bool {
         || name == "content-length"
         || name == header::ACCEPT_ENCODING
         || name == mur_compress::store_path::AGENT_HEADER
+        || name == mur_compress::store_path::RETRIEVABLE_HEADER
 }
 
 fn is_hop_by_hop(name: &HeaderName) -> bool {
@@ -2049,6 +2067,34 @@ mod tests {
         assert!(never_forwarded(&HeaderName::from_static(
             mur_compress::store_path::AGENT_HEADER
         )));
+    }
+
+    #[test]
+    fn retrievable_header_is_never_forwarded() {
+        assert!(never_forwarded(&HeaderName::from_static(
+            mur_compress::store_path::RETRIEVABLE_HEADER
+        )));
+    }
+
+    /// #2951: only an explicit "no route" turns offload off for a request.
+    #[test]
+    fn only_retrievable_no_skips_offload() {
+        let with = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                mur_compress::store_path::RETRIEVABLE_HEADER,
+                axum::http::HeaderValue::from_static(v),
+            );
+            h
+        };
+        assert!(!may_offload(&with(
+            mur_compress::store_path::RETRIEVABLE_NO
+        )));
+        assert!(may_offload(&with(
+            mur_compress::store_path::RETRIEVABLE_YES
+        )));
+        assert!(may_offload(&with("maybe")));
+        assert!(may_offload(&HeaderMap::new()));
     }
 
     #[test]
