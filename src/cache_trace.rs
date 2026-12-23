@@ -156,6 +156,16 @@ fn join<T: std::fmt::Display>(items: impl Iterator<Item = T>) -> String {
     }
 }
 
+/// What the client waited for before this request (spec: Resume). Only the
+/// last message counts; a tool result anywhere in it means a tool.
+fn resume(messages: &[Value]) -> Option<&'static str> {
+    let last = messages.last()?;
+    let tool = content(last)
+        .iter()
+        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"));
+    Some(if tool { "tool" } else { "user" })
+}
+
 /// Request-side facts about one body (spec: Definitions).
 #[derive(Debug, Clone)]
 pub struct Analysis {
@@ -179,6 +189,7 @@ pub struct Analysis {
     pub bp_ttls: Vec<Ttl>,
     pub ttl: Option<Ttl>,
     pub ttl_max: Option<Ttl>,
+    pub resume: Option<&'static str>,
     pub(crate) tools_hashes: Vec<u64>,
     pub(crate) system_hashes: Vec<u64>,
     pub(crate) msgs_hashes: Vec<u64>,
@@ -349,6 +360,7 @@ pub fn analyze(body: &[u8]) -> Option<Analysis> {
         bp_ttls,
         ttl,
         ttl_max,
+        resume: resume(messages),
         tools_hashes,
         system_hashes,
         msgs_hashes,
@@ -566,6 +578,36 @@ mod analysis_tests {
         assert_eq!(p.bp, "tools:none,system:last,msgs:none");
         assert_eq!(q.bp, "tools:none,system:1,msgs:none");
         assert_eq!(p.prefix_fp, q.prefix_fp);
+    }
+
+    #[test]
+    fn resume_reads_the_last_message_only() {
+        let result = json!({"type": "tool_result", "tool_use_id": "t1", "content": "ok"});
+        let text = json!({"type": "text", "text": "also do this"});
+        let of =
+            |messages: Vec<Value>| analyze(&body(vec![], json!("s"), messages)).unwrap().resume;
+        let tool_turn = json!({"role": "user", "content": [result.clone()]});
+        assert_eq!(of(vec![msg("user", "hi"), tool_turn.clone()]), Some("tool"));
+        assert_eq!(
+            of(vec![json!({"role": "user", "content": [result, text]})]),
+            Some("tool"),
+            "text typed while the tool ran"
+        );
+        assert_eq!(
+            of(vec![
+                tool_turn,
+                msg("assistant", "done"),
+                msg("user", "next")
+            ]),
+            Some("user"),
+            "an older tool result does not count"
+        );
+        assert_eq!(
+            of(vec![json!({"role": "user", "content": "plain"})]),
+            Some("user")
+        );
+        assert_eq!(of(vec![]), None);
+        assert_eq!(analyze(br#"{"model":"m"}"#).unwrap().resume, None);
     }
 
     #[test]
@@ -1108,7 +1150,8 @@ impl InflightGuard {
              ctx_fp={} tools_fp={} system_fp={} prefix_fp={} bp={} bp_ttls={} ttl={} ttl_max={} \
              input={} read={} creation={} creation_5m={} creation_1h={} \
              diverged={} prefix_seen_ago_ms={} prefix_ttl_left_ms={} \
-             tools_seen_ago_ms={} tools_ttl_left_ms={} inflight_same_prefix={} inflight_same_tools={}",
+             tools_seen_ago_ms={} tools_ttl_left_ms={} inflight_same_prefix={} inflight_same_tools={} \
+             resume={}",
             t.client,
             model,
             req_id,
@@ -1143,6 +1186,7 @@ impl InflightGuard {
             opt(t.tools_ttl_left_ms),
             t.inflight_same_prefix,
             t.inflight_same_tools,
+            opt(a.resume),
         )
     }
 }
@@ -1239,6 +1283,7 @@ mod tracker_tests {
         assert_eq!(field(&l1, "ttl"), "5m");
         assert_eq!(field(&l1, "status"), "-");
         assert_eq!(field(&l1, "read"), "-");
+        assert_eq!(field(&l1, "resume"), "user");
         g1.set_status(200, true);
         g1.begun();
         let g2 = send(

@@ -64,6 +64,14 @@ function median(m, n,   i, j, t, arr) {
   if ((v["prefix_seen_ago_ms"] == "-" && num(v["inflight_same_prefix"]) > 0) || (v["tools_seen_ago_ms"] == "-" && num(v["inflight_same_tools"]) > 0)) s_inv[m]++
   ptl = v["prefix_ttl_left_ms"]; psa = v["prefix_seen_ago_ms"]; ip = num(v["inflight_same_prefix"])
   if (ttl != "-" && ip == 0 && psa != "-" && num(psa) < ttl_ms(ttl) && (ptl == "-" || num(ptl) < 0)) s_seen[m]++
+  # resume by idle time: every line with usage, cold or not
+  rs = v["resume"]; if (rs != "tool" && rs != "user") rs = "unknown"
+  if (psa == "-") ib = "new"
+  else if (num(psa) < 300000) ib = "<5m"
+  else if (num(psa) < 900000) ib = "5-15m"
+  else if (num(psa) < 3600000) ib = "15-60m"
+  else ib = ">=60m"
+  rn[m, rs, ib]++; rcr[m, rs, ib] += creation; rrd[m, rs, ib] += rd
   # cold start: read=0 and creation>0
   if (!(rd == 0 && creation > 0)) next
   cold[m]++; cold_c[m, c]++
@@ -89,6 +97,7 @@ END {
   if (!mn) { print "none logged"; exit }
   for (i = 2; i <= mn; i++) { t = mlist[i]; j = i - 1; while (j >= 1 && mlist[j] > t) { mlist[j + 1] = mlist[j]; j-- } mlist[j + 1] = t }
   nbk = split("first concurrent sequential expired no_prefix_bp", bk, " ")
+  nrs = split("tool user unknown", rsl, " "); nib = split("new <5m 5-15m 15-60m >=60m", ibl, " ")
   for (mi = 1; mi <= mn; mi++) {
     m = mlist[mi]
     printf "== model %s ==\n", m
@@ -107,6 +116,9 @@ END {
     printf "  by bucket       first=%d  concurrent=%d  sequential=%d  expired=%d  no_prefix_bp=%d\n", b1b[m, "first"], b1b[m, "concurrent"], b1b[m, "sequential"], b1b[m, "expired"], b1b[m, "no_prefix_bp"]
     mn_tb = tbv[m, 1]; for (k = 2; k <= tbn[m]; k++) if (tbv[m, k] < mn_tb) mn_tb = tbv[m, k]
     printf "  tools_bytes     min=%d  median=%d\n", mn_tb, median(m, tbn[m])
+    printf "resume by idle    idle = prefix_seen_ago_ms, a lower bound per conversation\n"
+    for (ri = 1; ri <= nrs; ri++) for (ii = 1; ii <= nib; ii++) { rs = rsl[ri]; ib = ibl[ii]
+      if (rn[m, rs, ib]) printf "  %-8s %-7s n=%d  creation=%d  read=%d  (%s of creation)\n", rs, ib, rn[m, rs, ib], rcr[m, rs, ib], rrd[m, rs, ib], pct(rcr[m, rs, ib], cr[m]) }
     printf "sanity            ttl!=last(bp_ttls)=%d  ttl_order=%d  prefix>span=%d  bp_bytes=%d  split_disagree=%d  status!=2xx=%d  read=-:%d  diverged?+=%d  invariant=%d  seen_vs_ttl_left=%d\n", s_ttl[m], s_order[m], s_span[m], s_bb[m], s_split[m], bad_status[m], no_usage[m], s_div[m], s_inv[m], s_seen[m]
     print ""
   }
