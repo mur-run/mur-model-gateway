@@ -21,6 +21,22 @@ release is worth interrupting a working install for; the ones that are say so.
 - A non-loopback `MUR_MODEL_GATEWAY_BIND` now refuses to start unless
   `MUR_MODEL_GATEWAY_ALLOW_REMOTE=1` is set.
 
+### Changed
+
+- Locked dependencies refreshed with `cargo update` to clear RustSec advisories (quinn-proto, quinn-udp, rustls, rustls-webpki, serde_json, url, webpki-roots) and yanked serde / pin-project-lite versions.
+- `Cargo.lock` is now committed and every CI/release/`setup.sh` build uses `--locked`, so shipped binaries match the reviewed dependency set. CI gains a `cargo audit` job.
+- `keyring` is now a non-macOS-only dependency (macOS reads the keychain via `security(1)`), dropping its unused `apple-native` backend from macOS builds.
+- Credential resolution (keychain / credentials file / Codex) now runs on the blocking pool too, so a cache miss that shells out to `security` or waits on another request's refresh no longer stalls an async worker.
+- Request compression now runs on the blocking thread pool (`spawn_blocking`) so tree-sitter/tokenizer work no longer stalls other streaming responses. A failed compression task forwards the original body.
+
+## v0.6.5 — 2026-12-23
+
+**Upgrade: yes, if you run with `compress` on** — a request that carries
+`x-mur-retrievable: 0` (the agent has no way to fetch offloaded content back)
+now keeps its tool output in full instead of having it offloaded
+(mur-run/mur#2951). The header is never forwarded upstream. `mur-compress` now
+tracks MUR v2.113.0.
+
 ## v0.6.3 — 2026-12-04
 
 **Upgrade: optional** — `mur-compress` now tracks MUR v2.108.0 (was v2.91.9), which
@@ -96,10 +112,6 @@ say who sent a request and why a prompt-cache write happened. Re-run
   counts, off the request path. Off by default: about 150 ms CPU per MB.
 
 ### Changed
-- Locked dependencies refreshed with `cargo update` to clear RustSec advisories (quinn-proto, quinn-udp, rustls, rustls-webpki, serde_json, url, webpki-roots) and yanked serde / pin-project-lite versions.
-- `Cargo.lock` is now committed and every CI/release/`setup.sh` build uses `--locked`, so shipped binaries match the reviewed dependency set. CI gains a `cargo audit` job.
-- `keyring` is now a non-macOS-only dependency (macOS reads the keychain via `security(1)`), dropping its unused `apple-native` backend from macOS builds.
-- Credential resolution (keychain / credentials file / Codex) now runs on the blocking pool too, so a cache miss that shells out to `security` or waits on another request's refresh no longer stalls an async worker.
 
 - The compression engine is built once and shared across requests, and
   per-block verdicts and stale stubs are memoised. Claude Code resends the
@@ -336,6 +348,3 @@ First public release.
   Windows (Task Scheduler).
 - Signed macOS builds with a stable identifier, so the keychain grant survives
   a rebuild (#1).
-
-### Changed
-- Request compression now runs on the blocking thread pool (`spawn_blocking`) so tree-sitter/tokenizer work no longer stalls other streaming responses. A failed compression task forwards the original body.

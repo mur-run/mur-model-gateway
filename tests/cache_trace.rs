@@ -517,3 +517,61 @@ async fn the_401_retry_resends_identical_bytes_and_leaves_one_line() {
     assert_eq!(field(&t[0], "status"), Some("200"));
     assert_eq!(field(&t[0], "read"), Some("0"));
 }
+
+/// #2951: `compress_on` reports what the forward path actually did. A request
+/// the agent marked `x-mur-retrievable: 0` is forwarded uncompressed, so its
+/// line must say `compress_on=0` even with the gateway's compress flag on.
+#[tokio::test]
+async fn compress_on_is_off_when_the_agent_cannot_retrieve() {
+    let _ = logs();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = AppState::with_version(
+        &spawn_upstream(Upstream::default()).await,
+        "https://o.invalid",
+        "https://g.invalid",
+        TokenSource::Disabled,
+        pinned_version(),
+    )
+    .unwrap();
+    state.compress = true;
+    let app = build_router(state);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let gw = addr.to_string();
+
+    let send = |retrievable: Option<&'static str>| {
+        let mut req = client()
+            .post(format!("http://{gw}/v1/messages"))
+            .header("content-type", "application/json")
+            .header("user-agent", "t-retr/1.0")
+            .header("x-test-mode", "sse")
+            .body(body("/w/retr", 1));
+        if let Some(v) = retrievable {
+            req = req.header(mur_compress::store_path::RETRIEVABLE_HEADER, v);
+        }
+        req.send()
+    };
+    send(None).await.unwrap().bytes().await.unwrap();
+    send(Some(mur_compress::store_path::RETRIEVABLE_NO))
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+
+    let t = wait_for_traces("t-retr", 2).await;
+    assert_eq!(t.len(), 2, "{t:#?}");
+    assert_eq!(
+        field(&t[0], "compress_on"),
+        Some("1"),
+        "no header: {}",
+        t[0]
+    );
+    assert_eq!(
+        field(&t[1], "compress_on"),
+        Some("0"),
+        "retrievable=0: {}",
+        t[1]
+    );
+}

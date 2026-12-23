@@ -1475,8 +1475,8 @@ dependencies = [
 
 [[package]]
 name = "mur-compress"
-version = "2.108.0"
-source = "git+https://github.com/mur-run/mur.git?tag=v2.108.0#e908f28079b5daa86c48716451c6597a16637290"
+version = "2.113.0"
+source = "git+https://github.com/mur-run/mur.git?tag=v2.113.0#900083c8618c040eb524d53717ef6c73a4b768cc"
 dependencies = [
  "blake3",
  "chrono",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "mur-model-gateway"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "anyhow",
  "axum",
