@@ -133,13 +133,14 @@ echo "  $BODY"
 echo
 case "$BODY" in
   *'"claudeHook":false'*)
-    # Released binaries are built without the private hook, so they attach no
-    # subscription credential. Reporting "Claude credential resolved" here
-    # used to read as "subscription sharing works", which it does not.
-    log "this build forwards the credential each client sends and adds none of"
-    log "  its own. Clients must bring an API key or their own login; requests"
-    log "  that arrive without one are forwarded as they are and the provider"
-    log "  answers 401." ;;
+    # Released binaries never include the private hook (CI must not build
+    # it), so they attach no subscription credential. Reporting "Claude
+    # credential resolved" here used to read as "subscription sharing works",
+    # which it does not.
+    log "this is the public build: it forwards the credential each client sends"
+    log "  and does not attach your Claude subscription. Clients must bring an"
+    log "  API key or their own login; a request without one is forwarded as it"
+    log "  is and the provider answers 401." ;;
   *'"claudeCredential":"oauth"'*)
     ok "Claude credential resolved" ;;
   *)

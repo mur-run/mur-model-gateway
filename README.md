@@ -18,7 +18,11 @@ agents / tools ──► http://127.0.0.1:8088 ──► api.anthropic.com
   right credentials attached — Claude Code's OAuth token from the OS
   keychain on `/v1/messages`, or the one Codex CLI stores at
   `~/.codex/auth.json` on `/v1/responses` — so agents share the plan you
-  already pay for.
+  already pay for. This needs a build that includes the private hooks, which
+  are not in this repository; `/__mur/health` reports them as `claudeHook`
+  and `codexHook`. Released binaries and builds from this source alone have
+  neither: they attach no subscription credential and forward the one each
+  client sends.
 - **One outlet.** Point every tool at `127.0.0.1:8088`; the gateway routes by
   path — `/v1/messages*` → Anthropic, `/v1/chat/completions*` / `/v1/embeddings*`
   → OpenAI, `/v1beta/models/*` → Gemini, `/v1/responses*` → Codex,

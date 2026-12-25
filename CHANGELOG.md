@@ -46,7 +46,15 @@ refuses to start with it.
   from `/v1/messages` requests. Claude Code through such a build used to reach
   Anthropic with no credential.
 - `install-release.sh` no longer reports "Claude credential resolved" for a
-  build that attaches no credential; it says what the build does instead.
+  build that does not attach it; it says what the build does instead.
+- The README and the staff install guide now say that released binaries are
+  the public build and do not attach a subscription credential.
+
+### Changed
+
+- A GitHub Actions build stops if a private impl file is present. The private
+  hooks are for internal builds from source and are never built or published
+  by CI.
 - Translated Codex route (`/codex/v1/chat/completions`):
   - A multi-byte character split across two network chunks no longer arrives
     as `�` when streaming.

@@ -17,7 +17,10 @@ agents / tools ──► http://127.0.0.1:8088 ──► api.anthropic.com
 - **把訂閱分租出去。** 沒帶認證進來的請求，會自動補上正確的憑證 —
   `/v1/messages` 用 Claude Code 存在 OS keychain 裡的 OAuth token，
   `/v1/responses` 用 Codex CLI 存在 `~/.codex/auth.json` 裡的 token —
-  讓 agent 共用你已經付費的方案。
+  讓 agent 共用你已經付費的方案。這需要編進私有 hook 的版本，hook 不在這個
+  repo 裡；`/__mur/health` 的 `claudeHook` 和 `codexHook` 會標示有沒有。
+  發佈的 binary 和只用這份原始碼編出來的版本兩個都沒有：不會附加訂閱憑證，
+  只轉送 client 自己帶的憑證。
 - **單一出口。** 所有工具都指向 `127.0.0.1:8088`，gateway 依路徑分流 —
   `/v1/messages*` → Anthropic、`/v1/chat/completions*` / `/v1/embeddings*`
   → OpenAI、`/v1beta/models/*` → Gemini、`/v1/responses*` → Codex、
