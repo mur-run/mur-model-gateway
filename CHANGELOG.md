@@ -10,6 +10,15 @@ nothing until the service restarts, which both scripts do for you.
 The **Upgrade** line on each release says who actually needs it. Not every
 release is worth interrupting a working install for; the ones that are say so.
 
+## Unreleased
+
+### Fixed
+
+- `scripts/install-release.sh` stops before downloading when the running gateway
+  was built with private hooks. Releases do not include them, so installing one
+  over such a build made every subscription request fail with 401. Use
+  `scripts/setup.sh` there, or `--force` to replace it anyway.
+
 ## v0.6.7 — 2026-12-24
 
 **Upgrade: optional** — only adds a field to the `cache trace` debug log and a

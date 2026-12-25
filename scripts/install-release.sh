@@ -9,6 +9,7 @@
 #   ./install-release.sh              # latest release
 #   ./install-release.sh 0.3.0        # a specific version
 #   ./install-release.sh --no-service # install the binary only, don't register
+#   ./install-release.sh --force      # replace a build that has private hooks
 #   INSTALL_DIR=~/bin ./install-release.sh
 #   DRAIN_TIMEOUT=600 ./install-release.sh  # wait longer for the old service to drain (default 300s)
 set -euo pipefail
@@ -26,12 +27,14 @@ BIND_ADDR=127.0.0.1:8088
 
 VERSION=""
 WITH_SERVICE=1
+FORCE=0
 # Seconds to wait for the old service to drain before re-registering (#45).
 DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-300}"
 for arg in "$@"; do
   case "$arg" in
     --no-service) WITH_SERVICE=0 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --force) FORCE=1 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     -*) echo "unknown flag: $arg" >&2; exit 1 ;;
     *) VERSION="${arg#v}" ;;
   esac
@@ -43,6 +46,24 @@ err() { printf '\033[31m✗\033[0m %s\n' "$*" >&2; }
 
 if [ -n "${MUR_MODEL_GATEWAY_BIND_PORT:-}" ] && [ "$MUR_MODEL_GATEWAY_BIND_PORT" != "${BIND_ADDR##*:}" ]; then
   log "ignoring MUR_MODEL_GATEWAY_BIND_PORT=$MUR_MODEL_GATEWAY_BIND_PORT: a release install listens on $BIND_ADDR"
+fi
+
+# ─── private-hook guard ─────────────────────────────────────────────
+# Releases are built without the gitignored private hooks. Replacing a build
+# that has them leaves a gateway that starts, reports a healthy credential, and
+# then gets 401 on every subscription request. Ask the running gateway before
+# anything is downloaded. If none answers there is nothing to ask: carry on.
+HEALTH="http://$BIND_ADDR/__mur/health"
+if [ "$FORCE" = 0 ] && { [ "$WITH_SERVICE" = 1 ] || [ -e "$INSTALL_DIR/$BIN" ]; }; then
+  CURRENT=$(curl -fsS --max-time 5 "$HEALTH" 2>/dev/null || true)
+  case "$CURRENT" in
+    *'"claudeHook":true'*|*'"codexHook":true'*)
+      err "the running gateway was built with private hooks; releases do not include them."
+      err "Installing this release would break subscription requests (401)."
+      err "  - To update, run scripts/setup.sh from your source checkout."
+      err "  - To replace it anyway, re-run with --force."
+      exit 1 ;;
+  esac
 fi
 
 # ─── platform ───────────────────────────────────────────────────────
@@ -113,7 +134,6 @@ case "$PLATFORM" in
 esac
 
 # ─── verify ─────────────────────────────────────────────────────────
-HEALTH="http://$BIND_ADDR/__mur/health"
 for _ in 1 2 3 4 5; do
   BODY=$(curl -fsS --max-time 5 "$HEALTH" 2>/dev/null) && break
   sleep 1
