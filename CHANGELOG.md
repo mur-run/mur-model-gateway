@@ -10,6 +10,21 @@ nothing until the service restarts, which both scripts do for you.
 The **Upgrade** line on each release says who actually needs it. Not every
 release is worth interrupting a working install for; the ones that are say so.
 
+## Unreleased
+
+**Upgrade: yes, if you run with `compress` on** — shortened merge-conflict
+diffs could hide one side of the conflict and call it "unchanged lines".
+
+### Fixed
+
+- `mur-compress` now tracks MUR v2.114.0 (was v2.113.0). Changed lines in a diff
+  are kept, including both sides of a merge conflict, and text that only
+  mentions `diff --git` is no longer treated as a diff
+  (mur-run/mur#3085, mur-run/mur#3100, mur-run/mur#3111).
+- Shortened plain output keeps its first and last lines plus errors, test
+  results and exit codes, instead of only the first three lines
+  (mur-run/mur#3075).
+
 ## v0.6.7 — 2026-12-24
 
 **Upgrade: optional** — only adds a field to the `cache trace` debug log and a
