@@ -1475,8 +1475,8 @@ dependencies = [
 
 [[package]]
 name = "mur-compress"
-version = "2.113.0"
-source = "git+https://github.com/mur-run/mur.git?tag=v2.113.0#900083c8618c040eb524d53717ef6c73a4b768cc"
+version = "2.114.0"
+source = "git+https://github.com/mur-run/mur.git?tag=v2.114.0#165d5e414c8522256cefd7047bcaf8e9081da943"
 dependencies = [
  "blake3",
  "chrono",
