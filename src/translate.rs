@@ -228,12 +228,60 @@ pub fn split_sse_frames(buf: &mut String) -> Vec<(String, Value)> {
     frames
 }
 
+/// Append `chunk` to `buf` as text. A multi-byte character cut by the chunk
+/// boundary waits in `pending` for its remaining bytes; decoding each chunk
+/// on its own turned every such character into U+FFFD.
+pub fn push_utf8(pending: &mut Vec<u8>, buf: &mut String, chunk: &[u8]) {
+    pending.extend_from_slice(chunk);
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(text) => {
+                buf.push_str(text);
+                pending.clear();
+                return;
+            }
+            Err(e) => {
+                let valid = e.valid_up_to();
+                buf.push_str(&String::from_utf8_lossy(&pending[..valid]));
+                match e.error_len() {
+                    // Cut mid-character: keep the tail for the next chunk.
+                    None => {
+                        pending.drain(..valid);
+                        return;
+                    }
+                    // Bytes that are not UTF-8 at all: replace and move on.
+                    Some(bad) => {
+                        buf.push(char::REPLACEMENT_CHARACTER);
+                        pending.drain(..valid + bad);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the stream says when it ends without a terminal event.
+pub const CUT_SHORT: &str = "codex stream ended before the response completed";
+
+/// The message of a `response.failed` or `error` event.
+fn failure_message(data: &Value) -> String {
+    data.pointer("/response/error/message")
+        .or_else(|| data.pointer("/error/message"))
+        .or_else(|| data.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("codex stream failed")
+        .to_string()
+}
+
 /// Rebuilds a Responses object from the upstream's SSE stream. The upstream is
 /// streaming-only, so this is the only way to serve a non-streaming request.
 #[derive(Default)]
 pub struct ResponseAggregator {
     response: Value,
     output: Vec<Value>,
+    /// A terminal event arrived (`response.completed` / `.incomplete`).
+    ended: bool,
+    failure: Option<String>,
 }
 
 impl ResponseAggregator {
@@ -241,7 +289,22 @@ impl ResponseAggregator {
         Self::default()
     }
 
-    pub fn push(&mut self, _event: &str, data: &Value) {
+    /// Why this stream is not a reply: the upstream reported a failure, or
+    /// the stream stopped before any terminal event. `None` for a usable one.
+    pub fn failure(&self) -> Option<&str> {
+        match &self.failure {
+            Some(msg) => Some(msg),
+            None if !self.ended => Some(CUT_SHORT),
+            None => None,
+        }
+    }
+
+    pub fn push(&mut self, event: &str, data: &Value) {
+        match event {
+            "response.completed" | "response.incomplete" => self.ended = true,
+            "response.failed" | "error" => self.failure = Some(failure_message(data)),
+            _ => {}
+        }
         // response.created / .in_progress / .completed each carry the whole
         // response object; last one wins, so usage and status end up being the
         // ones from response.completed.
@@ -452,22 +515,38 @@ impl SseTranslator {
                 }
             }
             "response.completed" => out.extend(self.finish()),
-            "response.failed" | "error" => {
-                self.finished = true;
-                out.push(json!({
-                    "error": {
-                        "message": data
-                            .pointer("/response/error/message")
-                            .or_else(|| data.get("message"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("codex stream failed"),
-                        "type": "upstream_error",
-                    }
-                }));
+            // Stopped early by the upstream. Checked before tool calls, as in
+            // `responses_to_chat`: a call cut off mid-arguments is not usable.
+            "response.incomplete" => {
+                if !self.finished {
+                    self.finished = true;
+                    let filtered = data
+                        .pointer("/response/incomplete_details/reason")
+                        .and_then(Value::as_str)
+                        == Some("content_filter");
+                    let reason = if filtered { "content_filter" } else { "length" };
+                    out.push(self.chunk(json!({}), json!(reason)));
+                }
             }
+            "response.failed" | "error" => out.extend(self.fail(&failure_message(data))),
             _ => {}
         }
         out
+    }
+
+    fn fail(&mut self, message: &str) -> Vec<Value> {
+        if self.finished {
+            return Vec::new();
+        }
+        self.finished = true;
+        vec![json!({"error": {"message": message, "type": "upstream_error"}})]
+    }
+
+    /// The upstream stream is over. If no terminal event arrived, the reply
+    /// was cut short: say so, instead of a `stop` the client would read as a
+    /// complete answer.
+    pub fn end(&mut self) -> Vec<Value> {
+        self.fail(CUT_SHORT)
     }
 
     /// Emit the terminal chunk. Idempotent — safe to call after
@@ -960,6 +1039,46 @@ mod tests {
             tool_call_chunks.is_empty(),
             "orphaned delta must produce no tool_calls chunks (was silently attached to index 0)"
         );
+    }
+
+    #[test]
+    fn a_split_character_is_held_until_its_bytes_arrive() {
+        let bytes = "a中b".as_bytes();
+        for cut in 1..bytes.len() {
+            let (mut pending, mut buf) = (Vec::new(), String::new());
+            push_utf8(&mut pending, &mut buf, &bytes[..cut]);
+            push_utf8(&mut pending, &mut buf, &bytes[cut..]);
+            assert_eq!(buf, "a中b", "cut at {cut}");
+            assert!(pending.is_empty());
+        }
+        // Bytes that are not UTF-8 at all do not stall the stream.
+        let (mut pending, mut buf) = (Vec::new(), String::new());
+        push_utf8(&mut pending, &mut buf, b"a\xffb");
+        assert_eq!(buf, "a\u{fffd}b");
+    }
+
+    #[test]
+    fn a_stream_with_no_terminal_event_ends_in_an_error() {
+        let mut t = SseTranslator::new("m".into());
+        t.push("response.output_text.delta", &json!({"delta": "x"}));
+        let tail = t.end();
+        assert_eq!(tail[0]["error"]["message"], json!(CUT_SHORT));
+        assert!(t.end().is_empty(), "said once");
+
+        let mut done = SseTranslator::new("m".into());
+        done.push("response.completed", &json!({}));
+        assert!(done.end().is_empty(), "a completed stream ends quietly");
+
+        let mut agg = ResponseAggregator::new();
+        agg.push("response.output_text.delta", &json!({"delta": "x"}));
+        assert_eq!(agg.failure(), Some(CUT_SHORT));
+        agg.push("response.completed", &json!({"response": {}}));
+        assert_eq!(agg.failure(), None);
+        agg.push(
+            "response.failed",
+            &json!({"response": {"error": {"message": "boom"}}}),
+        );
+        assert_eq!(agg.failure(), Some("boom"));
     }
 
     #[test]

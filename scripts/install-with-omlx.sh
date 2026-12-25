@@ -797,6 +797,7 @@ EOF
     確認：curl -s $GATEWAY_URL/__mur/health
       claudeCredential 要是 "oauth"。第一次會跳鑰匙圈視窗，請按「永遠允許」。
       是 "missing" 的話：沒登入過 Claude Code 就先跑 claude auth login；按了拒絕就再跑一次上面的 curl。
+      claudeHook 是 false 的話：這個版本不會替請求附加訂閱憑證，client 要自己帶 API key 或登入。
 
 ==> 位置
     gateway 程式：$GATEWAY_BIN

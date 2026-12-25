@@ -1,7 +1,8 @@
 //! mur-model-gateway — multi-provider LLM API reverse proxy (Anthropic, OpenAI, Gemini, Codex).
 //!
 //! Path-based routing: `/v1/messages*` → Anthropic, `/v1/chat/completions*` → OpenAI,
-//! `/v1beta/models/*` → Gemini, `/v1/responses*` → Codex (ChatGPT backend). A disguise
+//! `/v1beta/*` → Gemini, `/v1/responses*` → Codex (ChatGPT backend). A path that names
+//! no provider follows the request's credential ([`detect_provider_for`]). A disguise
 //! layer applies to Anthropic traffic only: when the inbound request carries no auth,
 //! the proxy resolves an OAuth token from the configured [`TokenSource`], adds
 //! `Authorization: Bearer …`, the claude-code-* `anthropic-beta` header, and prepends a
@@ -134,46 +135,175 @@ impl ProviderSemaphores {
     }
 }
 
-/// Map a request path to its provider. Falls back to Anthropic for unrecognised paths.
-// N.B. `/v1/models` is deliberately NOT in the OpenAI list — both Anthropic and OpenAI
-// expose that endpoint, so we let it fall through to the Anthropic default.
-pub fn detect_provider(path: &str) -> Provider {
-    if path == "/v1/messages"
-        || path.starts_with("/v1/messages/")
-        || path.starts_with("/v1/messages?")
-    {
-        return Provider::Anthropic;
+/// `path` is `base` itself or something under it (`base/…`, `base?…`).
+fn under(path: &str, base: &str) -> bool {
+    path.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('?'))
+}
+
+/// OpenAI endpoints no other provider serves. `/v1/files` and `/v1/models` are
+/// absent on purpose: Anthropic serves both too, so the credential decides.
+const OPENAI_ONLY: &[&str] = &[
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/embeddings",
+    "/v1/images",
+    "/v1/audio",
+    "/v1/moderations",
+    "/v1/batches",
+    "/v1/threads",
+    "/v1/assistants",
+    "/v1/vector_stores",
+    "/v1/fine_tuning",
+    "/v1/uploads",
+    "/v1/realtime",
+];
+
+/// The provider a path names on its own, if it names one.
+fn provider_by_path(path: &str) -> Option<Provider> {
+    if under(path, "/v1/messages") {
+        return Some(Provider::Anthropic);
     }
-    if (path.starts_with("/v1/chat/completions/")
-        || path == "/v1/chat/completions"
-        || path.starts_with("/v1/chat/completions?"))
-        || (path.starts_with("/v1/embeddings/")
-            || path == "/v1/embeddings"
-            || path.starts_with("/v1/embeddings?"))
-        || (path.starts_with("/v1/images/")
-            || path == "/v1/images"
-            || path.starts_with("/v1/images?"))
-        || (path.starts_with("/v1/files/") || path == "/v1/files" || path.starts_with("/v1/files?"))
-        || (path.starts_with("/v1/threads/")
-            || path == "/v1/threads"
-            || path.starts_with("/v1/threads?"))
-        || (path.starts_with("/v1/assistants/")
-            || path == "/v1/assistants"
-            || path.starts_with("/v1/assistants?"))
-    {
-        return Provider::OpenAI;
+    if OPENAI_ONLY.iter().any(|base| under(path, base)) {
+        return Some(Provider::OpenAI);
     }
-    if path.starts_with("/v1beta/models/")
-        || path == "/v1beta/models"
-        || path.starts_with("/v1beta/models?")
-    {
-        return Provider::Gemini;
+    // `v1beta` is Gemini's own version segment; uploads live under `/upload`.
+    if under(path, "/v1beta") || under(path, "/upload/v1beta") {
+        return Some(Provider::Gemini);
     }
     if codex::should_route(path) {
-        return Provider::Codex;
+        return Some(Provider::Codex);
+    }
+    None
+}
+
+/// The value of `Authorization: Bearer …`, if there is one.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    v.strip_prefix("Bearer ")
+        .or_else(|| v.strip_prefix("bearer "))
+        .map(str::trim)
+}
+
+fn header_set(headers: &HeaderMap, name: &str) -> bool {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// The provider a credential names beyond doubt: `x-goog-api-key` is Gemini's
+/// header and `sk-ant-` is Anthropic's key prefix. A plain `sk-` key is not
+/// listed: other OpenAI-compatible services issue those too.
+fn credential_owner(headers: &HeaderMap) -> Option<Provider> {
+    if header_set(headers, "x-goog-api-key") {
+        return Some(Provider::Gemini);
+    }
+    let x_api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+    if [x_api_key, bearer(headers)]
+        .into_iter()
+        .flatten()
+        .any(|v| v.trim().starts_with("sk-ant-"))
+    {
+        return Some(Provider::Anthropic);
+    }
+    None
+}
+
+/// Best guess at who a request is for, used only where the path does not say.
+/// Weaker than [`credential_owner`]: it also reads the header names each
+/// provider's clients send.
+fn credential_hint(headers: &HeaderMap) -> Option<Provider> {
+    if let Some(owner) = credential_owner(headers) {
+        return Some(owner);
+    }
+    if header_set(headers, "x-api-key") || header_set(headers, "anthropic-version") {
+        return Some(Provider::Anthropic);
+    }
+    bearer(headers)
+        .is_some_and(|b| b.starts_with("sk-"))
+        .then_some(Provider::OpenAI)
+}
+
+/// Map a request path to its provider, with no credential to go on.
+/// See [`detect_provider_for`].
+pub fn detect_provider(path: &str) -> Provider {
+    detect_provider_for(path, &HeaderMap::new())
+}
+
+/// Map a request to its provider. The path decides when it names one; where
+/// it does not (`/v1/models`, `/v1/files`, anything unlisted) the credential
+/// does, so an OpenAI or Gemini key is not sent to Anthropic by default.
+/// With no credential either, `/v1/files` goes to OpenAI and the rest to
+/// Anthropic, as before.
+pub fn detect_provider_for(path: &str, headers: &HeaderMap) -> Provider {
+    if let Some(provider) = provider_by_path(path) {
+        return provider;
+    }
+    if let Some(provider) = credential_hint(headers) {
+        return provider;
+    }
+    if under(path, "/v1/files") {
+        return Provider::OpenAI;
     }
     tracing::debug!(path = %path, "unrecognised path, falling back to Anthropic");
     Provider::Anthropic
+}
+
+/// True if `path` has a `.` or `..` segment, written plainly or
+/// percent-encoded. The gateway joins the path onto an upstream base URL, so
+/// such a segment would let a caller leave that base (`/backend-api/codex`)
+/// with the stored credential attached. No provider API uses one.
+fn has_dot_segment(path: &str) -> bool {
+    let raw = path.as_bytes();
+    let mut decoded = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let (Some(hi), Some(lo)) = (hex(raw[i + 1]), hex(raw[i + 2]))
+        {
+            decoded.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            decoded.push(raw[i]);
+            i += 1;
+        }
+    }
+    decoded
+        .split(|b| *b == b'/' || *b == b'\\')
+        .any(|seg| seg == b"." || seg == b"..")
+}
+
+/// A 400 made by the gateway itself, in the error shape every provider's
+/// clients already parse.
+fn gateway_refusal(kind: &str, message: String) -> Response<Body> {
+    let body = serde_json::json!({"error": {"type": kind, "message": message}});
+    (
+        StatusCode::BAD_REQUEST,
+        [("content-type", "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+/// A URL without its query string: Gemini clients may pass the key as `?key=`.
+fn without_query(url: &str) -> &str {
+    url.split('?').next().unwrap_or(url)
+}
+
+/// Send to the upstream. Errors name the URL without its query string, and
+/// reqwest's own copy of the URL is dropped for the same reason.
+async fn send_upstream(
+    req: reqwest::RequestBuilder,
+    what: &str,
+    target_url: &str,
+) -> anyhow::Result<reqwest::Response> {
+    req.send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .with_context(|| format!("{what} {}", without_query(target_url)))
 }
 
 /// ChatGPT's Codex backend is rooted at `<base>/responses`, but callers use the
@@ -448,6 +578,10 @@ impl AppState {
             client: reqwest::Client::builder()
                 .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
                 .read_timeout(UPSTREAM_TIMEOUT)
+                // Never follow a redirect: reqwest would resend the request,
+                // `x-api-key` and the prompt included, to whatever host the
+                // upstream named. The client gets the 3xx and decides.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .context("reqwest client")?,
             token_source,
@@ -749,7 +883,7 @@ async fn proxy(State(state): State<AppState>, req: Request) -> Response<Body> {
     let mut in_flight = InFlight {
         method: req.method().clone(),
         path: req.uri().path().to_owned(),
-        provider: detect_provider(req.uri().path()),
+        provider: detect_provider_for(req.uri().path(), req.headers()),
         started: std::time::Instant::now(),
         answered: false,
     };
@@ -776,7 +910,14 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         .map(|p| p.as_str())
         .unwrap_or("/");
     let path_only = parts.uri.path();
-    let provider = detect_provider(path_only);
+    if has_dot_segment(path_only) {
+        tracing::warn!(path = %path_only, "refused a path with a dot segment");
+        return Ok(gateway_refusal(
+            "gateway_invalid_path",
+            "mur-model-gateway: `.` and `..` path segments are not forwarded".to_string(),
+        ));
+    }
+    let provider = detect_provider_for(path_only, &parts.headers);
 
     // Acquire before anything else so every exit path — success, error
     // returns via `?`, and the retry branches further down — happens while
@@ -880,6 +1021,28 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         ),
         _ => (path_and_query.to_string(), state.upstream_for(provider)),
     };
+    // A key that names its provider goes to that provider's upstream only.
+    // Compared by upstream rather than by route, so pointing two routes at one
+    // host (an OpenAI-compatible endpoint on the Anthropic host, say) works.
+    if let Some(owner) = credential_owner(&parts.headers)
+        && state.upstream_for(owner) != upstream
+    {
+        tracing::warn!(
+            path = %path_only,
+            credential = owner.name(),
+            route = provider.name(),
+            "refused to forward a credential to another provider"
+        );
+        return Ok(gateway_refusal(
+            "gateway_credential_mismatch",
+            format!(
+                "mur-model-gateway: refusing to forward a {} credential to the {} route \
+                 ({path_only}). Use that provider's own path, or remove the credential.",
+                owner.name(),
+                provider.name()
+            ),
+        ));
+    }
     let target_url = format!("{upstream}{target_path}");
     let _: Uri = target_url.parse().context("target uri parse")?;
 
@@ -1002,11 +1165,22 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     //      second-guess clients that authenticate themselves.
     //
     // TokenSource::Disabled or non-Messages paths → pure passthrough.
-    let disguise_enabled = !matches!(state.token_source, TokenSource::Disabled);
+    // `Codex` holds a ChatGPT token: never a credential for this route, even
+    // if a caller builds an `AppState` with it as the global source.
+    let disguise_enabled = !matches!(
+        state.token_source,
+        TokenSource::Disabled | TokenSource::Codex(_)
+    );
     let on_messages_path = disguise::should_disguise(path_only);
 
     let override_token: Option<String> =
         if !disguise_enabled || !on_messages_path || provider != Provider::Anthropic {
+            None
+        } else if extract_oauth_shape_token(&parts.headers).is_some() && !disguise::hook_compiled()
+        {
+            // A build without the hook attaches nothing, so taking the
+            // client's own token and betas away would send the request
+            // upstream with no auth at all. Forward it as mode 3 does.
             None
         } else if extract_oauth_shape_token(&parts.headers).is_some() {
             // Mode 1: client signals OAuth intent (sk-ant-oat*) — use the fresh
@@ -1117,10 +1291,7 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     }
     upstream_req = upstream_req.body(final_body);
 
-    let mut upstream_resp = upstream_req
-        .send()
-        .await
-        .with_context(|| format!("upstream {target_url}"))?;
+    let mut upstream_resp = send_upstream(upstream_req, "upstream", &target_url).await?;
 
     // One retry only. A second 401 goes back to the caller unchanged.
     //
@@ -1160,11 +1331,12 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
             retry = retry.header(name, value);
         }
         let retry = codex::apply_codex_headers(retry, &fresh, account_id.as_deref());
-        upstream_resp = retry
-            .body(body_bytes.clone())
-            .send()
-            .await
-            .with_context(|| format!("upstream retry {target_url}"))?;
+        upstream_resp = send_upstream(
+            retry.body(body_bytes.clone()),
+            "upstream retry",
+            &target_url,
+        )
+        .await?;
     }
 
     // Anthropic: the owner CLI holds the refresh token, so ask it to refresh
@@ -1303,11 +1475,8 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         }
         retry =
             disguise::apply_disguise_headers(retry, fresh, &client_betas, has_anthropic_version)?;
-        upstream_resp = retry
-            .body(retry_body)
-            .send()
-            .await
-            .with_context(|| format!("upstream retry {target_url}"))?;
+        upstream_resp =
+            send_upstream(retry.body(retry_body), "upstream retry", &target_url).await?;
     }
 
     let status = upstream_resp.status();
@@ -1363,27 +1532,58 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         ));
     }
 
+    // A refused translated request is answered the same way whether or not
+    // the client asked to stream: the upstream's status and headers
+    // (`retry-after` on a 429) with its message in the shape an OpenAI client
+    // parses. Streaming used to pipe the error body through the SSE
+    // translator, which matched no event and so dropped it.
+    if translating && !status.is_success() {
+        let raw = upstream_resp.bytes().await.context("read upstream body")?;
+        let parsed = serde_json::from_slice::<serde_json::Value>(&raw).ok();
+        let message = parsed
+            .as_ref()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .or_else(|| v.get("detail"))
+                    .or_else(|| v.get("message"))
+            })
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| String::from_utf8_lossy(&raw).into_owned());
+        let kind = parsed
+            .as_ref()
+            .and_then(|v| v.pointer("/error/type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("upstream_error");
+        return Ok(translated_error_response(
+            status,
+            response_headers,
+            &message,
+            kind,
+        ));
+    }
+
     if translating && client_wants_stream {
         use futures_util::StreamExt;
 
         let model = client_model.clone().unwrap_or_default();
         let state = (
             upstream_resp.bytes_stream(),
-            String::new(), // partial-frame buffer
+            (Vec::new(), String::new()), // partial character, partial frame
             translate::SseTranslator::new(model),
             false, // upstream exhausted?
         );
 
         let stream = futures_util::stream::unfold(
             state,
-            |(mut src, mut buf, mut translator, drained)| async move {
+            |(mut src, (mut pending, mut buf), mut translator, drained)| async move {
                 if drained {
                     return None;
                 }
                 loop {
                     match src.next().await {
                         Some(Ok(chunk)) => {
-                            buf.push_str(&String::from_utf8_lossy(&chunk));
+                            translate::push_utf8(&mut pending, &mut buf, &chunk);
                             let mut out = Vec::new();
                             // Same splitter the non-streaming path uses: it
                             // tolerates CRLF, which a hand-rolled `find("\n\n")`
@@ -1399,22 +1599,23 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
                                 let bytes = axum::body::Bytes::from(out.concat());
                                 return Some((
                                     Ok::<_, std::io::Error>(bytes),
-                                    (src, buf, translator, false),
+                                    (src, (pending, buf), translator, false),
                                 ));
                             }
                         }
-                        // End of stream, or a transport error: close the
-                        // conversation cleanly. Headers are already sent, so
-                        // the status can no longer change.
+                        // End of stream, or a transport error. Headers are
+                        // already sent, so the status can no longer change;
+                        // `end()` adds an error frame unless the upstream
+                        // had already said how the reply ended.
                         _ => {
                             let mut tail: Vec<String> = translator
-                                .finish()
+                                .end()
                                 .iter()
                                 .map(|c| format!("data: {c}\n\n"))
                                 .collect();
                             tail.push("data: [DONE]\n\n".to_string());
                             let bytes = axum::body::Bytes::from(tail.concat());
-                            return Some((Ok(bytes), (src, buf, translator, true)));
+                            return Some((Ok(bytes), (src, (pending, buf), translator, true)));
                         }
                     }
                 }
@@ -1432,17 +1633,25 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     }
 
     if translating && !client_wants_stream {
-        let raw = upstream_resp.bytes().await.context("read upstream body")?;
-        if !status.is_success() {
-            // Pass the upstream's status through, but in a shape an OpenAI
-            // client can parse.
-            let msg = String::from_utf8_lossy(&raw).to_string();
-            return Ok(openai_error_response(status, &msg));
-        }
+        // A transport error mid-body is the same thing to the client as a
+        // stream that stops early: keep what arrived and let the check
+        // below report it.
+        let raw = upstream_resp.bytes().await.unwrap_or_default();
         let mut buf = String::from_utf8_lossy(&raw).into_owned();
         let mut agg = translate::ResponseAggregator::new();
         for (event, data) in translate::split_sse_frames(&mut buf) {
             agg.push(&event, &data);
+        }
+        // The upstream answered 200 and then failed, or stopped part-way.
+        // Either used to reach the client as a 200 with empty content.
+        if let Some(message) = agg.failure() {
+            tracing::warn!(error = message, "codex reply was not completed");
+            return Ok(translated_error_response(
+                StatusCode::BAD_GATEWAY,
+                HeaderMap::new(),
+                message,
+                "upstream_error",
+            ));
         }
         let model = client_model.as_deref().unwrap_or("");
         let chat = translate::responses_to_chat(&agg.finish(), model);
@@ -1463,7 +1672,8 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
 
     tracing::debug!(
         method = %parts.method,
-        path = %path_and_query,
+        // Path only: a query string can carry a key (`?key=` on Gemini).
+        path = %path_only,
         status = %status,
         provider = ?provider,
         disguise = override_token.is_some(),
@@ -2093,6 +2303,27 @@ fn openai_error_response(status: StatusCode, message: &str) -> Response<Body> {
         .expect("static error response builds")
 }
 
+/// An upstream failure on the translated route: `status` and the upstream's
+/// own headers (`retry-after` matters on a 429), with an OpenAI-shaped body.
+fn translated_error_response(
+    status: StatusCode,
+    mut headers: HeaderMap,
+    message: &str,
+    kind: &str,
+) -> Response<Body> {
+    headers.remove(header::CONTENT_LENGTH);
+    headers.remove(header::CONTENT_ENCODING);
+    headers.insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    let body = serde_json::json!({"error": {"message": message, "type": kind}});
+    let mut resp = Response::new(Body::from(body.to_string()));
+    *resp.status_mut() = status;
+    *resp.headers_mut() = headers;
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2485,6 +2716,59 @@ mod tests {
     }
 
     #[test]
+    fn dot_segments_are_detected_plain_and_encoded() {
+        for p in [
+            "/v1/responses/../x",
+            "/v1/responses/..",
+            "/v1/./messages",
+            "/v1/responses/%2e%2e/me",
+            "/v1/responses/%2E./me",
+            "/v1/responses/..%2fme",
+            "/v1/responses/..\\me",
+        ] {
+            assert!(has_dot_segment(p), "{p}");
+        }
+        for p in [
+            "/v1/messages",
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            "/v1/files/a..b",
+            "/v1/files/.hidden",
+            "/v1/files/100%",
+        ] {
+            assert!(!has_dot_segment(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn unlisted_paths_follow_the_credential() {
+        let with = |name: &'static str, value: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(name, value.parse().unwrap());
+            h
+        };
+        let openai = with("authorization", "Bearer sk-proj-abc");
+        let anthropic = with("x-api-key", "sk-ant-api03-abc");
+        let gemini = with("x-goog-api-key", "abc");
+        for path in ["/v1/models", "/v1/files", "/v1/unknown"] {
+            assert_eq!(detect_provider_for(path, &openai), Provider::OpenAI);
+            assert_eq!(detect_provider_for(path, &anthropic), Provider::Anthropic);
+            assert_eq!(detect_provider_for(path, &gemini), Provider::Gemini);
+        }
+        // A path that names its provider is not overridden by the credential.
+        assert_eq!(
+            detect_provider_for("/v1/messages", &openai),
+            Provider::Anthropic
+        );
+        assert_eq!(
+            credential_owner(&openai),
+            None,
+            "a bare sk- key names nobody"
+        );
+        assert_eq!(credential_owner(&anthropic), Some(Provider::Anthropic));
+        assert_eq!(credential_owner(&gemini), Some(Provider::Gemini));
+    }
+
+    #[test]
     fn detect_provider_fallback() {
         assert_eq!(detect_provider("/"), Provider::Anthropic);
         assert_eq!(detect_provider("/v1/unknown"), Provider::Anthropic);
@@ -2504,11 +2788,12 @@ mod tests {
             detect_provider("/v1/embeddings-legacy"),
             Provider::Anthropic
         );
-        // Gemini boundary
-        assert_eq!(
-            detect_provider("/v1beta/models-config"),
-            Provider::Anthropic
-        );
+        // Everything under Gemini's own `v1beta` segment is Gemini's, but
+        // the segment itself must match whole.
+        assert_eq!(detect_provider("/v1beta/models-config"), Provider::Gemini);
+        assert_eq!(detect_provider("/v1beta/files"), Provider::Gemini);
+        assert_eq!(detect_provider("/upload/v1beta/files"), Provider::Gemini);
+        assert_eq!(detect_provider("/v1betaX/models"), Provider::Anthropic);
     }
 
     #[test]

@@ -101,6 +101,13 @@ Completions 的 OpenAI client 也能用到 ChatGPT 訂閱：把 model registry �
 | `MUR_MODEL_GATEWAY_MAX_CONCURRENCY` | 不限 | 每家供應商同時對上游的呼叫上限；`0` 或亂填＝不限（會記 log） |
 | `MUR_MODEL_GATEWAY_QUEUE_TIMEOUT_SECS` | `30` | 等空位多久才回本地 `429`（帶 `retry-after: 5`） |
 
+**請求會送到哪一家。** 路徑能指出供應商時，以路徑為準。`/v1/models`、`/v1/files`
+和 gateway 沒列出的路徑有不只一家在用，這時看請求帶的憑證：`x-goog-api-key` →
+Gemini，`x-api-key` 或 `sk-ant-…` 金鑰 → Anthropic，`Authorization: Bearer sk-…`
+→ OpenAI。沒帶憑證時，`/v1/files` 送 OpenAI，其餘送 Anthropic。Anthropic 或
+Gemini 的金鑰打到別家的路徑會回 400，路徑裡有 `.` 或 `..` 區段也是。上游回的
+重導向會原樣交還給 client，gateway 不會跟著走。
+
 ## 資源用量與規模
 
 ![每請求 CPU 與常駐記憶體，壓縮關閉對比開啟。關閉：0.05 ms、9 MB。開啟：即使請求裡沒有任何可壓縮的內容也要 27.6 ms、132 MB，到 128 KB 的 tool_result 則升到 66.4 ms。實際運行的 instance 在 8 小時真實流量後為 43 MB。](gateway-cost.svg)

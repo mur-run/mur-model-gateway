@@ -126,6 +126,15 @@ Codex CLI itself).
 | `MUR_MODEL_GATEWAY_MAX_CONCURRENCY` | unlimited | Per-provider cap on simultaneous upstream calls; `0`/garbage = unlimited (logged) |
 | `MUR_MODEL_GATEWAY_QUEUE_TIMEOUT_SECS` | `30` | How long a call waits for a free slot before a local `429` with `retry-after: 5` |
 
+**Which provider a request goes to.** The path decides when it names one.
+`/v1/models`, `/v1/files` and any path the gateway does not list are served by
+more than one provider, so there the credential decides: `x-goog-api-key` →
+Gemini, `x-api-key` or an `sk-ant-…` key → Anthropic, `Authorization: Bearer
+sk-…` → OpenAI. With no credential, `/v1/files` goes to OpenAI and the rest to
+Anthropic. An Anthropic or Gemini key sent to another provider's path is
+answered with 400, as is any path with a `.` or `..` segment. Upstream
+redirects are passed back to the client, never followed.
+
 When `~/.codex/auth.json` is in `auth_mode = "apikey"`, the gateway sends
 requests to `https://api.openai.com` instead; that host is deliberately not
 configurable.

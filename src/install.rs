@@ -197,7 +197,16 @@ pub fn install(opts: InstallOpts) -> Result<()> {
     } else if cfg!(target_os = "linux") {
         if opts.system {
             let env_file = paths.env_file.as_ref().expect("system mode sets env_file");
-            let user = whoami::username();
+            let user = service_user(
+                &whoami::username(),
+                std::env::var("SUDO_USER").ok().as_deref(),
+            )?;
+            if user == "root" {
+                eprintln!(
+                    "warning: the service will run as root. Run `sudo mur-model-gateway install \
+                     --system` from the account that owns the Claude/Codex login instead."
+                );
+            }
             let unit = render_linux_system_unit(&paths.binary, &user, env_file);
             let existing = std::fs::read_to_string(env_file).unwrap_or_default();
             write_root_owned(env_file, &merge_env_file(&existing, &env), 0o600)?;
@@ -245,6 +254,29 @@ pub fn install(opts: InstallOpts) -> Result<()> {
         println!("      logs: {}", log_file.display());
     }
     Ok(())
+}
+
+/// The account a `--system` unit runs as: whoever ran the install.
+///
+/// The /etc writes need root, so the install runs under `sudo`, where the
+/// current user is `root` and `SUDO_USER` is the person. Using the current
+/// user alone made every such unit run as root, with root's (empty)
+/// credential store.
+pub fn service_user(current: &str, sudo_user: Option<&str>) -> Result<String> {
+    let user = match sudo_user.map(str::trim) {
+        Some(u) if current == "root" && !u.is_empty() => u,
+        _ => current,
+    };
+    // Spliced into the unit file as `User=…`.
+    let safe = !user.is_empty()
+        && !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'));
+    if !safe {
+        bail!("cannot run the service as {user:?}: not a valid account name");
+    }
+    Ok(user.to_string())
 }
 
 /// Write a file that may live under /etc. Plain write first; on permission
@@ -639,6 +671,20 @@ mod tests {
         assert!(u.contains("WantedBy=default.target"));
         assert!(u.contains("Environment=MUR_MODEL_GATEWAY_BIND=127.0.0.1:9099"));
         assert!(!u.contains("MUR_MODEL_GATEWAY_COMPRESS"));
+    }
+
+    #[test]
+    fn system_unit_runs_as_the_person_behind_sudo() {
+        assert_eq!(service_user("root", Some("deploy")).unwrap(), "deploy");
+        assert_eq!(service_user("deploy", None).unwrap(), "deploy");
+        // A real root login has nobody behind it.
+        assert_eq!(service_user("root", None).unwrap(), "root");
+        assert_eq!(service_user("root", Some("")).unwrap(), "root");
+        // A stale SUDO_USER in an ordinary shell does not change who you are.
+        assert_eq!(service_user("deploy", Some("other")).unwrap(), "deploy");
+        // The name goes into the unit file verbatim.
+        assert!(service_user("root", Some("x\nExecStartPre=/bin/evil")).is_err());
+        assert!(service_user("root", Some("a b")).is_err());
     }
 
     #[test]
