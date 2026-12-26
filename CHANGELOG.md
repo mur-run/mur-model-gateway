@@ -12,8 +12,18 @@ release is worth interrupting a working install for; the ones that are say so.
 
 ## Unreleased
 
+**Upgrade: yes, if you run with `compress` on** — shortened merge-conflict
+diffs could hide one side of the conflict and call it "unchanged lines".
+
 ### Fixed
 
+- `mur-compress` now tracks MUR v2.114.0 (was v2.113.0). Changed lines in a diff
+  are kept, including both sides of a merge conflict, and text that only
+  mentions `diff --git` is no longer treated as a diff
+  (mur-run/mur#3085, mur-run/mur#3100, mur-run/mur#3111).
+- Shortened plain output keeps its first and last lines plus errors, test
+  results and exit codes, instead of only the first three lines
+  (mur-run/mur#3075).
 - `scripts/install-release.sh` stops before downloading when the running gateway
   was built with private hooks. Releases do not include them, so installing one
   over such a build made every subscription request fail with 401. Use

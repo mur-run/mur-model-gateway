@@ -1363,6 +1363,56 @@ mod tests {
         assert_eq!(out1, out2);
     }
 
+    /// A merge conflict prints two marker columns, so "ours" lines start with
+    /// a space. mur-compress before v2.114.0 dropped them as "unchanged lines",
+    /// hiding one whole side of the conflict from the model.
+    #[test]
+    fn conflict_diff_keeps_both_sides() {
+        let (_dir, engine) = test_engine();
+        let memo = Memo::new(64);
+        let side = |mark: &str, who: &str| -> Vec<String> {
+            (0..40)
+                .map(|i| format!("{mark}    let {who}_{i} = compute_{who}({i});"))
+                .collect()
+        };
+        let context = |from: usize| -> Vec<String> {
+            (from..from + 100)
+                .map(|i| format!("      shared_call_number({i});"))
+                .collect()
+        };
+        let (ours, theirs) = (side(" +", "ours"), side("+ ", "theirs"));
+        let mut lines: Vec<String> = [
+            "diff --cc src/lib.rs",
+            "index 1111111,2222222..0000000",
+            "--- a/src/lib.rs",
+            "+++ b/src/lib.rs",
+            "@@@ -1,240 -1,240 +1,283 @@@",
+        ]
+        .map(String::from)
+        .to_vec();
+        lines.extend(context(0));
+        lines.push("++<<<<<<< HEAD".into());
+        lines.extend(ours.clone());
+        lines.push("++=======".into());
+        lines.extend(theirs.clone());
+        lines.push("++>>>>>>> main".into());
+        lines.extend(context(100));
+
+        let body = body_with_tool_result(json!(lines.join("\n")));
+        let mut s = Summary::default();
+        let out = rewrite_anthropic_with(&engine, 800, &memo, &mut s, &body)
+            .expect("the diff is large enough to be compressed");
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        let text = extract_tool_result_text(&out["messages"][1]["content"][0]["content"]).unwrap();
+        let shown: std::collections::HashSet<&str> = text.lines().collect();
+        let missing: Vec<&String> = ours
+            .iter()
+            .chain(&theirs)
+            .filter(|l| !shown.contains(l.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "changed lines dropped: {missing:?}");
+    }
+
     /// "Leave it alone" is a result too. Without a negative entry every
     /// under-threshold block would be re-tokenised on every turn.
     #[test]
