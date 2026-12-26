@@ -12,6 +12,11 @@ mur-model-gateway 是一個跑在**你自己電腦上**的本機代理服務(`12
 
 ## 安裝
 
+> **這裝的是哪個版本。** `install-release.sh` 裝的是公開發佈版。它不會替請求附加
+> 你的訂閱憑證:Claude Code 自己的登入會原樣轉送,沒帶憑證的請求也原樣送出,
+> 會收到 401。如果你的 agent 需要 gateway 幫忙附加訂閱憑證,請改用團隊給你的
+> 內部安裝腳本,不要用下面這個指令。
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mur-run/mur-model-gateway/main/scripts/install-release.sh -o install-release.sh
 less install-release.sh          # 執行別人給的腳本前先看一眼,是好習慣
@@ -48,7 +53,10 @@ curl -s http://127.0.0.1:8088/__mur/health
 {"claudeCredential":"oauth","codexCredential":"chatgpt","status":"ok","version":"0.3.0"}
 ```
 
-**關鍵是 `claudeCredential` 要是 `"oauth"`。** 如果是 `"missing"`:
+現在的版本還會回報 `claudeHook` 和 `codexHook`。`false` 代表這個版本不會附加
+你的訂閱憑證,不管 `claudeCredential` 是什麼。公開發佈版一律是 `false`。
+
+**`claudeHook` 是 `true` 的版本,關鍵是 `claudeCredential` 要是 `"oauth"`。** 如果是 `"missing"`:
 
 - 這台機器還沒登入過 Claude Code → 執行 `claude auth login`
 - 或者剛才的密碼視窗按了「拒絕」→ 再跑一次上面的健康檢查,重新授權

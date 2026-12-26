@@ -17,7 +17,10 @@ agents / tools ──► http://127.0.0.1:8088 ──► api.anthropic.com
 - **把訂閱分租出去。** 沒帶認證進來的請求，會自動補上正確的憑證 —
   `/v1/messages` 用 Claude Code 存在 OS keychain 裡的 OAuth token，
   `/v1/responses` 用 Codex CLI 存在 `~/.codex/auth.json` 裡的 token —
-  讓 agent 共用你已經付費的方案。
+  讓 agent 共用你已經付費的方案。這需要編進私有 hook 的版本，hook 不在這個
+  repo 裡；`/__mur/health` 的 `claudeHook` 和 `codexHook` 會標示有沒有。
+  發佈的 binary 和只用這份原始碼編出來的版本兩個都沒有：不會附加訂閱憑證，
+  只轉送 client 自己帶的憑證。
 - **單一出口。** 所有工具都指向 `127.0.0.1:8088`，gateway 依路徑分流 —
   `/v1/messages*` → Anthropic、`/v1/chat/completions*` / `/v1/embeddings*`
   → OpenAI、`/v1beta/models/*` → Gemini、`/v1/responses*` → Codex、
@@ -100,6 +103,13 @@ Completions 的 OpenAI client 也能用到 ChatGPT 訂閱：把 model registry �
 | `MUR_MODEL_GATEWAY_COMPRESS` | 關 | `1` 啟用 tool_result 壓縮 |
 | `MUR_MODEL_GATEWAY_MAX_CONCURRENCY` | 不限 | 每家供應商同時對上游的呼叫上限；`0` 或亂填＝不限（會記 log） |
 | `MUR_MODEL_GATEWAY_QUEUE_TIMEOUT_SECS` | `30` | 等空位多久才回本地 `429`（帶 `retry-after: 5`） |
+
+**請求會送到哪一家。** 路徑能指出供應商時，以路徑為準。`/v1/models`、`/v1/files`
+和 gateway 沒列出的路徑有不只一家在用，這時看請求帶的憑證：`x-goog-api-key` →
+Gemini，`x-api-key` 或 `sk-ant-…` 金鑰 → Anthropic，`Authorization: Bearer sk-…`
+→ OpenAI。沒帶憑證時，`/v1/files` 送 OpenAI，其餘送 Anthropic。Anthropic 或
+Gemini 的金鑰打到別家的路徑會回 400，路徑裡有 `.` 或 `..` 區段也是。上游回的
+重導向會原樣交還給 client，gateway 不會跟著走。
 
 ## 資源用量與規模
 

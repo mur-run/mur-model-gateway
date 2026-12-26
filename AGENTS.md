@@ -2,6 +2,13 @@
 
 Notes for agents working in this repo. Keep them short and factual.
 
+## Private impl
+
+- `src/disguise/disguise_impl.rs` and `src/codex/codex_impl.rs` are gitignored. They are for internal staff, who build from source on their own machine (`install-impl.sh`).
+- **Never add them to CI or to a release**: no secret, no download step, no private checkout in `.github/workflows/`. `build.rs` stops any GitHub Actions build that finds one.
+- Released binaries are therefore always the public build (`claudeHook` and `codexHook` are `false` in `/__mur/health`). "Build the private impl in" means the internal install path, not the release pipeline.
+- Run the tests both ways before a PR: in this checkout (hooks present) and in a copy without the two files, with **its own** `CARGO_TARGET_DIR`. Sharing one target dir lets the second build overwrite the first one's binary.
+
 ## Install scripts
 
 - `scripts/install-with-omlx.sh` is the public installer and is tracked by git.

@@ -18,7 +18,11 @@ agents / tools ──► http://127.0.0.1:8088 ──► api.anthropic.com
   right credentials attached — Claude Code's OAuth token from the OS
   keychain on `/v1/messages`, or the one Codex CLI stores at
   `~/.codex/auth.json` on `/v1/responses` — so agents share the plan you
-  already pay for.
+  already pay for. This needs a build that includes the private hooks, which
+  are not in this repository; `/__mur/health` reports them as `claudeHook`
+  and `codexHook`. Released binaries and builds from this source alone have
+  neither: they attach no subscription credential and forward the one each
+  client sends.
 - **One outlet.** Point every tool at `127.0.0.1:8088`; the gateway routes by
   path — `/v1/messages*` → Anthropic, `/v1/chat/completions*` / `/v1/embeddings*`
   → OpenAI, `/v1beta/models/*` → Gemini, `/v1/responses*` → Codex,
@@ -125,6 +129,15 @@ Codex CLI itself).
 | `MUR_MODEL_GATEWAY_OAUTH_KEEPALIVE` | on | Runs one `claude -p` when the stored Claude Code OAuth token is about to expire, so agents keep working with no Claude Code session open (checked every 5 min; one small haiku request per 8h). `0` turns it off |
 | `MUR_MODEL_GATEWAY_MAX_CONCURRENCY` | unlimited | Per-provider cap on simultaneous upstream calls; `0`/garbage = unlimited (logged) |
 | `MUR_MODEL_GATEWAY_QUEUE_TIMEOUT_SECS` | `30` | How long a call waits for a free slot before a local `429` with `retry-after: 5` |
+
+**Which provider a request goes to.** The path decides when it names one.
+`/v1/models`, `/v1/files` and any path the gateway does not list are served by
+more than one provider, so there the credential decides: `x-goog-api-key` →
+Gemini, `x-api-key` or an `sk-ant-…` key → Anthropic, `Authorization: Bearer
+sk-…` → OpenAI. With no credential, `/v1/files` goes to OpenAI and the rest to
+Anthropic. An Anthropic or Gemini key sent to another provider's path is
+answered with 400, as is any path with a `.` or `..` segment. Upstream
+redirects are passed back to the client, never followed.
 
 When `~/.codex/auth.json` is in `auth_mode = "apikey"`, the gateway sends
 requests to `https://api.openai.com` instead; that host is deliberately not

@@ -533,3 +533,166 @@ async fn apikey_mode_translates_chat_completions_to_v1_responses() {
     // mode-aware path.
     m.assert_async().await;
 }
+
+/// One SSE frame, as bytes.
+fn ev(v: Value) -> Vec<u8> {
+    format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()).into_bytes()
+}
+
+fn completed() -> Vec<u8> {
+    ev(json!({"type": "response.completed", "response": {"status": "completed"}}))
+}
+
+/// An upstream that answers with `status` and writes each chunk separately,
+/// so the gateway sees the chunk boundaries the test chose.
+async fn chunked_upstream(status: u16, chunks: Vec<Vec<u8>>) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let app = axum::Router::new().fallback(move || {
+        let chunks = chunks.clone();
+        async move {
+            let body = futures_util::stream::unfold(chunks.into_iter(), |mut it| async move {
+                let c = it.next()?;
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(c)), it))
+            });
+            axum::http::Response::builder()
+                .status(status)
+                .header("content-type", "text/event-stream")
+                .header("retry-after", "7")
+                .body(axum::body::Body::from_stream(body))
+                .unwrap()
+        }
+    });
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+fn chat(stream: bool) -> Value {
+    json!({"model": "m", "stream": stream, "messages": [{"role": "user", "content": "hi"}]})
+}
+
+fn parsed(frames: &[String]) -> Vec<Value> {
+    frames
+        .iter()
+        .filter_map(|f| serde_json::from_str(f).ok())
+        .collect()
+}
+
+fn finish_reasons(frames: &[String]) -> Vec<String> {
+    parsed(frames)
+        .iter()
+        .filter_map(|c| {
+            c["choices"][0]["finish_reason"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// A multi-byte character cut by a chunk boundary used to arrive as U+FFFD.
+#[tokio::test]
+async fn a_character_split_across_chunks_survives_streaming() {
+    let frame = ev(json!({"type": "response.output_text.delta", "delta": "中文測試"}));
+    let cut = frame.windows(3).position(|w| w == "文".as_bytes()).unwrap() + 1;
+    let up = chunked_upstream(
+        200,
+        vec![frame[..cut].to_vec(), frame[cut..].to_vec(), completed()],
+    )
+    .await;
+    let gw = spawn_gateway(&up, false).await;
+    let frames = post_sse(&gw, "/codex/v1/chat/completions", chat(true)).await;
+    let text: String = parsed(&frames)
+        .iter()
+        .filter_map(|c| {
+            c["choices"][0]["delta"]["content"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(text, "中文測試");
+    assert_eq!(finish_reasons(&frames), ["stop"]);
+}
+
+/// A stream that ends with no terminal event was cut short. Saying `stop`
+/// told the agent the reply was complete.
+#[tokio::test]
+async fn a_stream_cut_short_is_an_error_not_a_stop() {
+    let delta = ev(json!({"type": "response.output_text.delta", "delta": "half"}));
+    let up = chunked_upstream(200, vec![delta]).await;
+    let gw = spawn_gateway(&up, false).await;
+    let frames = post_sse(&gw, "/codex/v1/chat/completions", chat(true)).await;
+    assert!(finish_reasons(&frames).is_empty(), "{frames:?}");
+    assert!(
+        parsed(&frames)
+            .iter()
+            .any(|c| c["error"]["message"].is_string()),
+        "{frames:?}"
+    );
+    assert_eq!(frames.last().unwrap(), "[DONE]");
+
+    // Not streaming: the same cut used to be a 200 with empty content.
+    let resp = post(&gw, "/codex/v1/chat/completions", chat(false)).await;
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await.unwrap();
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ended before"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_truncated_stream_reports_length() {
+    let up = chunked_upstream(
+        200,
+        vec![
+            ev(json!({"type": "response.output_text.delta", "delta": "half"})),
+            ev(
+                json!({"type": "response.incomplete", "response": {"status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"}}}),
+            ),
+        ],
+    )
+    .await;
+    let gw = spawn_gateway(&up, false).await;
+    let frames = post_sse(&gw, "/codex/v1/chat/completions", chat(true)).await;
+    assert_eq!(finish_reasons(&frames), ["length"]);
+}
+
+/// A streaming request that the upstream refuses used to come back as an
+/// empty 429 stream: the reason (and `retry-after`) never reached the client.
+#[tokio::test]
+async fn an_upstream_error_keeps_its_message_when_streaming() {
+    let body = br#"{"error":{"message":"usage limit reached"}}"#.to_vec();
+    let up = chunked_upstream(429, vec![body]).await;
+    let gw = spawn_gateway(&up, false).await;
+    for stream in [true, false] {
+        let resp = post(&gw, "/codex/v1/chat/completions", chat(stream)).await;
+        assert_eq!(resp.status(), 429);
+        assert_eq!(resp.headers()["retry-after"], "7");
+        assert_eq!(resp.headers()["content-type"], "application/json");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(
+            body["error"]["message"],
+            json!("usage limit reached"),
+            "stream={stream}"
+        );
+    }
+}
+
+/// `response.failed` with a 200 status used to become a 200 with empty content.
+#[tokio::test]
+async fn a_failed_response_is_not_an_empty_success() {
+    let failed = ev(json!({"type": "response.failed",
+        "response": {"status": "failed", "error": {"message": "boom"}}}));
+    let up = chunked_upstream(200, vec![failed]).await;
+    let gw = spawn_gateway(&up, false).await;
+    let resp = post(&gw, "/codex/v1/chat/completions", chat(false)).await;
+    assert_eq!(resp.status(), 502);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["message"], json!("boom"));
+    assert_eq!(body["error"]["type"], json!("upstream_error"));
+}

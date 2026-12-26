@@ -12,6 +12,13 @@ mur-model-gateway is a local proxy that runs **on your own machine** (`127.0.0.1
 
 ## Install
 
+> **Which build this is.** `install-release.sh` installs the public release.
+> It does not attach your subscription credential: it forwards Claude Code's
+> own login unchanged, and a request that arrives with no credential is
+> forwarded as it is and gets a 401. If your agents need the gateway to attach
+> your subscription, install with the private installer the team gave you
+> instead of the command below.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mur-run/mur-model-gateway/main/scripts/install-release.sh -o install-release.sh
 less install-release.sh          # reading a script before running it is a good habit
@@ -48,7 +55,11 @@ Expected:
 {"claudeCredential":"oauth","codexCredential":"chatgpt","status":"ok","version":"0.3.0"}
 ```
 
-**The field that matters is `claudeCredential`: it must be `"oauth"`.** If it says `"missing"`:
+Current builds also report `claudeHook` and `codexHook`. `false` means this
+build does not attach your subscription credential, whatever
+`claudeCredential` says. The public release always reports `false`.
+
+**On a build where `claudeHook` is `true`, the field that matters is `claudeCredential`: it must be `"oauth"`.** If it says `"missing"`:
 
 - You have never signed in on this machine → run `claude auth login`
 - Or you clicked "Deny" on the prompt → re-run the health check to be asked again

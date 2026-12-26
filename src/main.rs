@@ -236,13 +236,11 @@ async fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Parse a token-source spec:
-/// `keychain` (default) | `off`/`disabled` | `env:VAR` | `file` | `file:/path` | `codex`.
-/// This is the general-purpose parser, shared by the generic `--token-source` /
-/// `MUR_MODEL_GATEWAY_TOKEN_SOURCE` knob and (indirectly, via
-/// [`parse_token_source_codex`]) the Codex-specific one. `keychain` and
-/// `file`/`file:` read Claude Code's Anthropic OAuth credential — meaningful
-/// for the generic knob, meaningless (and dangerous) for Codex.
+/// Parse a token-source spec for the Anthropic route:
+/// `keychain` (default) | `off`/`disabled` | `env:VAR` | `file` | `file:/path`.
+///
+/// `codex` is refused: it reads the ChatGPT token Codex CLI stores, and as
+/// this route's source that token was sent to Anthropic.
 fn parse_token_source(spec: &str) -> anyhow::Result<TokenSource> {
     match spec {
         "off" | "disabled" => Ok(TokenSource::Disabled),
@@ -250,9 +248,11 @@ fn parse_token_source(spec: &str) -> anyhow::Result<TokenSource> {
         "file" => mur_model_gateway::keychain::default_credentials_path()
             .map(TokenSource::CredentialsFile)
             .ok_or_else(|| anyhow::anyhow!("cannot resolve home dir for default credentials path")),
-        "codex" => mur_model_gateway::codex::default_auth_path()
-            .map(TokenSource::Codex)
-            .ok_or_else(|| anyhow::anyhow!("cannot resolve home dir for default codex auth path")),
+        "codex" => anyhow::bail!(
+            "`codex` reads a ChatGPT credential, which must not be sent to Anthropic; \
+             set it with MUR_MODEL_GATEWAY_TOKEN_SOURCE_CODEX / --token-source-codex instead \
+             (it is already the default there)"
+        ),
         _ => {
             if let Some(var) = spec.strip_prefix("env:") {
                 Ok(TokenSource::EnvVar(var.to_string()))
@@ -260,28 +260,29 @@ fn parse_token_source(spec: &str) -> anyhow::Result<TokenSource> {
                 Ok(TokenSource::CredentialsFile(path.into()))
             } else {
                 anyhow::bail!(
-                    "invalid token source {spec} (expected: keychain | off | env:VAR | file | file:/path | codex)"
+                    "invalid token source {spec} (expected: keychain | off | env:VAR | file | file:/path)"
                 )
             }
         }
     }
 }
 
-/// Parse a token-source spec for the Codex route specifically (fix round 3,
-/// finding I1). Delegates to [`parse_token_source`] but rejects `keychain`
-/// and `file`/`file:` — those resolve to Claude Code's Anthropic OAuth
-/// credential, which is meaningless as a Codex credential and, if ever
-/// resolved and sent, would leak the user's Anthropic subscription token to
-/// chatgpt.com. Valid specs: `codex` (default) | `off`/`disabled` |
-/// `env:VAR` — matching what `--token-source-codex` and
-/// `MUR_MODEL_GATEWAY_TOKEN_SOURCE_CODEX` document.
+/// Parse a token-source spec for the Codex route: `codex` (default) |
+/// `off`/`disabled` | `env:VAR`. `keychain` and `file`/`file:` are refused:
+/// they read Claude Code's Anthropic credential, which would be sent to
+/// chatgpt.com.
 fn parse_token_source_codex(spec: &str) -> anyhow::Result<TokenSource> {
-    match parse_token_source(spec)? {
-        TokenSource::Keychain | TokenSource::CredentialsFile(_) => anyhow::bail!(
+    if spec == "codex" {
+        return mur_model_gateway::codex::default_auth_path()
+            .map(TokenSource::Codex)
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve home dir for default codex auth path"));
+    }
+    match parse_token_source(spec) {
+        Ok(ts @ (TokenSource::Disabled | TokenSource::EnvVar(_))) => Ok(ts),
+        _ => anyhow::bail!(
             "invalid Codex token source {spec} (expected: codex | off | env:VAR — \
              keychain/file read Claude Code's Anthropic credential, not a Codex one)"
         ),
-        ts => Ok(ts),
     }
 }
 
@@ -353,10 +354,19 @@ mod tests {
             }
             _ => panic!("expected CredentialsFile"),
         }
-        match parse_token_source("codex").unwrap() {
+    }
+
+    /// `codex` as the Anthropic route's source sent the ChatGPT token to
+    /// Anthropic. It is a startup (and install-time) error now.
+    #[test]
+    fn token_source_rejects_codex_on_the_anthropic_route() {
+        let err = parse_token_source("codex").unwrap_err().to_string();
+        assert!(err.contains("TOKEN_SOURCE_CODEX"), "{err}");
+        match parse_token_source_codex("codex").unwrap() {
             TokenSource::Codex(p) => assert!(p.ends_with(".codex/auth.json")),
             _ => panic!("expected Codex"),
         }
+        assert!(parse_token_source_codex("vault").is_err());
     }
 
     #[test]

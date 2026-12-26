@@ -12,11 +12,45 @@ release is worth interrupting a working install for; the ones that are say so.
 
 ## Unreleased
 
-**Upgrade: yes, if you run with `compress` on** — shortened merge-conflict
-diffs could hide one side of the conflict and call it "unchanged lines".
+**Upgrade: yes** — credentials could be sent to the wrong provider, written to
+the log, or carried along a redirect. If you set
+`MUR_MODEL_GATEWAY_TOKEN_SOURCE=codex`, remove it first: the gateway now
+refuses to start with it.
+With `compress` on, shortened merge-conflict diffs could also hide one side of
+the conflict and call it "unchanged lines".
+
+### Security
+
+- Paths containing `.` or `..` segments (plain or percent-encoded) are answered
+  with 400. `/v1/responses/../../conversations` used to reach other ChatGPT
+  backend endpoints with your stored token attached.
+- Paths the gateway does not recognise now follow the credential on the request
+  instead of always going to Anthropic. `/v1/models`, `/v1/audio/*`,
+  `/v1/batches` and others with an OpenAI key, and `/v1beta/files` with a Gemini
+  key, used to hand that key to Anthropic. Everything under `/v1beta` and
+  `/upload/v1beta` now goes to Gemini.
+- An Anthropic key (`sk-ant-…`) or an `x-goog-api-key` header on another
+  provider's path is answered with 400 instead of being forwarded there.
+- Upstream redirects are returned to the client, not followed. A redirect to
+  another host used to be followed with `x-api-key` and the request body.
+- Query strings are no longer written to the log or to 502 error bodies. A
+  Gemini `?key=` used to appear in both.
+- `MUR_MODEL_GATEWAY_TOKEN_SOURCE=codex` is rejected at startup and at install
+  time. It sent your ChatGPT token to Anthropic. The Codex route is unaffected:
+  it reads `~/.codex/auth.json` by default.
+- `install --system` run through `sudo` now writes a unit that runs as the
+  account that invoked `sudo`. It used to run the gateway as root.
 
 ### Fixed
 
+- Builds without the private hook, which includes every released binary, no
+  longer remove the client's own `Authorization` and `anthropic-beta` headers
+  from `/v1/messages` requests. Claude Code through such a build used to reach
+  Anthropic with no credential.
+- `install-release.sh` no longer reports "Claude credential resolved" for a
+  build that does not attach it; it says what the build does instead.
+- The README and the staff install guide now say that released binaries are
+  the public build and do not attach a subscription credential.
 - `mur-compress` now tracks MUR v2.114.0 (was v2.113.0). Changed lines in a diff
   are kept, including both sides of a merge conflict, and text that only
   mentions `diff --git` is no longer treated as a diff
@@ -28,6 +62,23 @@ diffs could hide one side of the conflict and call it "unchanged lines".
   was built with private hooks. Releases do not include them, so installing one
   over such a build made every subscription request fail with 401. Use
   `scripts/setup.sh` there, or `--force` to replace it anyway.
+
+### Changed
+
+- A GitHub Actions build stops if a private impl file is present. The private
+  hooks are for internal builds from source and are never built or published
+  by CI.
+- Translated Codex route (`/codex/v1/chat/completions`):
+  - A multi-byte character split across two network chunks no longer arrives
+    as `�` when streaming.
+  - A stream that ends before the upstream says it is complete now ends with
+    an error frame instead of `finish_reason: "stop"`. Without streaming it is
+    a 502 instead of a 200 with empty content, and so is `response.failed`.
+  - A reply cut off by the output limit reports `finish_reason: "length"` when
+    streaming, as it already did without.
+  - An upstream error on a streaming request (a 429 "usage limit reached", for
+    example) keeps its message and `retry-after` instead of arriving as an
+    empty stream.
 
 ## v0.6.7 — 2026-12-24
 
