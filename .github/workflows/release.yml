@@ -154,7 +154,9 @@ jobs:
           $name = "$env:BIN-$version-windows-x86_64"
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path "target/release/$env:BIN.exe" -DestinationPath "dist/$name.zip"
-          "$((Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower())  $name.zip" | Out-File -Encoding ascii "dist/$name.zip.sha256"
+          # LF, not Out-File's default CRLF: `shasum -c` reads the CR as part of
+          # the file name and reports the zip as missing.
+          "$((Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower())  $name.zip`n" | Out-File -Encoding ascii -NoNewline "dist/$name.zip.sha256"
       - uses: actions/upload-artifact@v7
         with:
           name: windows
