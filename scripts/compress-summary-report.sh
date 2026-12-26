@@ -7,7 +7,8 @@
 #   MUR_REPORT_CLIENT=claude-cli scripts/compress-summary-report.sh   # one client only
 #
 # `client=` is the first token of the request's user-agent: `claude-cli`
-# for Claude Code, `none` for the MUR agent runtime (it sends no user-agent).
+# for Claude Code, `mur-agent-runtime` for the MUR agent runtime (before v2.93.0
+# it sent no user-agent and was logged as `none`, like any client without one).
 set -euo pipefail
 
 LOG="${1:-$HOME/Library/Logs/mur-model-gateway/proxy.log}"

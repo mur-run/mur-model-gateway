@@ -39,9 +39,14 @@ with compression silently off.
 # macOS: confirm it made it into the plist
 grep -A2 MUR_MODEL_GATEWAY_COMPRESS ~/Library/LaunchAgents/run.mur-model-gateway.plist
 
-# after one Claude Code round, check the shared stats
-mur compress stats
+# after one Claude Code round, summarize what the gateway compressed
+scripts/compress-summary-report.sh
 ```
+
+The script reads `~/Library/Logs/mur-model-gateway/proxy.log`; pass another path as the first
+argument if your log is elsewhere. For the running total shared with mur itself, call the
+`mur_compress_stats` MCP tool. That total only covers content that was compressed, not whole
+requests, and does not subtract originals the model later retrieved.
 
 Compressed originals live in `~/.mur/compress`, and the model can restore them through the
 `mur_retrieve` MCP tool. A client with no mur MCP server attached only ever sees the compressed

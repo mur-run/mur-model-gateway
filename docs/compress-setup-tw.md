@@ -36,9 +36,13 @@ mur-model-gateway install                 # 不帶參數 → 沿用安裝當下�
 # macOS:確認 plist 有寫入
 grep -A2 MUR_MODEL_GATEWAY_COMPRESS ~/Library/LaunchAgents/run.mur-model-gateway.plist
 
-# 跑一輪 Claude Code 後看共用統計
-mur compress stats
+# 跑一輪 Claude Code 後,看 gateway 壓縮了多少
+scripts/compress-summary-report.sh
 ```
+
+腳本讀的是 `~/Library/Logs/mur-model-gateway/proxy.log`,log 在別處時把路徑當第一個參數傳入。
+要看和 mur 共用的累計統計,呼叫 `mur_compress_stats` MCP tool。那個數字只算有被壓縮的內容,
+不是整個請求,也沒有扣掉模型後來取回的原文。
 
 壓縮後的原文存在 `~/.mur/compress`,模型可透過 `mur_retrieve` MCP tool 還原。
 沒有掛 mur MCP server 的 client 只看得到壓縮摘要,無法還原——全面預設開啓前
@@ -72,11 +76,12 @@ turn 重送只會 hit。`stale_miss` 每個新的取代事件大約一次;若持
 ## 診斷:分 client 看
 
 `compress summary`、`upstream usage`、`proxied` 都帶 `client=`,值是請求 User-Agent 的
-第一個 token:Claude Code 是 `claude-cli`,MUR agent runtime 沒送 User-Agent 所以是 `none`。
+第一個 token:Claude Code 是 `claude-cli`,MUR agent runtime 是 `mur-agent-runtime`
+(v2.93.0 之前沒送 User-Agent,會記成 `none`)。沒送 User-Agent 的 client 一律是 `none`。
 `compress summary` 另有 `model=`(body 裡的 model,Gemini 沒有)和 `system_bytes` / `tools_bytes` / `messages_bytes`,是 body 三個區段
 序列化後的大小,用來看每種 client 的請求是由什麼組成的。
 
 ```
-scripts/compress-summary-report.sh                          # 全部,最後兩段按 client 分列
-MUR_REPORT_CLIENT=none scripts/compress-summary-report.sh   # 只看 MUR agent 的流量
+scripts/compress-summary-report.sh                                       # 全部,最後兩段按 client 分列
+MUR_REPORT_CLIENT=mur-agent-runtime scripts/compress-summary-report.sh   # 只看 MUR agent 的流量
 ```
