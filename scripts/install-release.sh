@@ -53,17 +53,34 @@ fi
 # that has them leaves a gateway that starts, reports a healthy credential, and
 # then gets 401 on every subscription request. Ask the running gateway before
 # anything is downloaded. If none answers there is nothing to ask: carry on.
+# --no-service into a directory without the binary replaces nothing: no check.
 HEALTH="http://$BIND_ADDR/__mur/health"
+
+# Addresses the current gateway may listen on: the default, plus any --bind
+# baked into a service file (src/install.rs: plist, user unit, system env file).
+current_addrs() {
+  echo "$BIND_ADDR"
+  {
+    sed -n '/<key>MUR_MODEL_GATEWAY_BIND<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' \
+      "$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist" 2>/dev/null || true
+    sed -n 's/^\(Environment=\)\{0,1\}MUR_MODEL_GATEWAY_BIND=//p' \
+      "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$BIN.service" 2>/dev/null || true
+    sed -n 's/^MUR_MODEL_GATEWAY_BIND=//p' "/etc/$BIN.env" 2>/dev/null || true
+  } | sed -e 's/^0\.0\.0\.0:/127.0.0.1:/' -e 's/^\[::\]:/[::1]:/'  # wildcard → loopback
+}
+
 if [ "$FORCE" = 0 ] && { [ "$WITH_SERVICE" = 1 ] || [ -e "$INSTALL_DIR/$BIN" ]; }; then
-  CURRENT=$(curl -fsS --max-time 5 "$HEALTH" 2>/dev/null || true)
-  case "$CURRENT" in
-    *'"claudeHook":true'*|*'"codexHook":true'*)
-      err "the running gateway was built with private hooks; releases do not include them."
-      err "Installing this release would break subscription requests (401)."
-      err "  - To update, run scripts/setup.sh from your source checkout."
-      err "  - To replace it anyway, re-run with --force."
-      exit 1 ;;
-  esac
+  while IFS= read -r addr; do
+    CURRENT=$(curl -gfsS --max-time 5 "http://$addr/__mur/health" 2>/dev/null </dev/null || true)
+    case "$CURRENT" in
+      *'"claudeHook":true'*|*'"codexHook":true'*)
+        err "the gateway running on $addr was built with private hooks; releases do not include them."
+        err "Installing this release would break subscription requests (401)."
+        err "  - To update, run scripts/setup.sh from your source checkout."
+        err "  - To replace it anyway, re-run with --force."
+        exit 1 ;;
+    esac
+  done < <(current_addrs | sort -u)
 fi
 
 # ─── platform ───────────────────────────────────────────────────────

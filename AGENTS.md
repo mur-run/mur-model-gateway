@@ -13,8 +13,9 @@ Notes for agents working in this repo. Keep them short and factual.
 
 - `src/disguise/` and `src/codex/` are gitignored, so CI release builds do not contain them. `/__mur/health` shows this as `claudeHook` / `codexHook`.
 - If either is `true`, update with `scripts/setup.sh` from the source checkout, **never** `scripts/install-release.sh`: the release starts and looks healthy, but subscription requests get 401.
-- `install-release.sh` refuses in that case (`--force` overrides). It can only check a gateway that is running.
-- `setup.sh` builds whatever is checked out. Pull `main` first, then confirm both hooks are still `true` afterwards.
+- `install-release.sh` refuses in that case (`--force` overrides). It can only check a gateway that is running, on the default address or a `--bind` it can read from the service files.
+- `--no-service` into a directory without the binary skips the check, because nothing is replaced.
+- `setup.sh` builds whatever is checked out. Pull `main` first, then confirm that every hook that was `true` before is still `true`.
 
 ## oMLX modes
 
