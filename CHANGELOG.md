@@ -16,6 +16,8 @@ release is worth interrupting a working install for; the ones that are say so.
 the log, or carried along a redirect. If you set
 `MUR_MODEL_GATEWAY_TOKEN_SOURCE=codex`, remove it first: the gateway now
 refuses to start with it.
+With `compress` on, shortened merge-conflict diffs could also hide one side of
+the conflict and call it "unchanged lines".
 
 ### Security
 
@@ -49,6 +51,17 @@ refuses to start with it.
   build that does not attach it; it says what the build does instead.
 - The README and the staff install guide now say that released binaries are
   the public build and do not attach a subscription credential.
+- `mur-compress` now tracks MUR v2.114.0 (was v2.113.0). Changed lines in a diff
+  are kept, including both sides of a merge conflict, and text that only
+  mentions `diff --git` is no longer treated as a diff
+  (mur-run/mur#3085, mur-run/mur#3100, mur-run/mur#3111).
+- Shortened plain output keeps its first and last lines plus errors, test
+  results and exit codes, instead of only the first three lines
+  (mur-run/mur#3075).
+- `scripts/install-release.sh` stops before downloading when the running gateway
+  was built with private hooks. Releases do not include them, so installing one
+  over such a build made every subscription request fail with 401. Use
+  `scripts/setup.sh` there, or `--force` to replace it anyway.
 
 ### Changed
 
