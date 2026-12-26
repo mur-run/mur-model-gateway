@@ -10,7 +10,7 @@ nothing until the service restarts, which both scripts do for you.
 The **Upgrade** line on each release says who actually needs it. Not every
 release is worth interrupting a working install for; the ones that are say so.
 
-## Unreleased
+## v0.6.8 — 2026-12-26
 
 **Upgrade: yes** — credentials could be sent to the wrong provider, written to
 the log, or carried along a redirect. If you set
