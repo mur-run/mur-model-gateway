@@ -24,6 +24,10 @@ diffs could hide one side of the conflict and call it "unchanged lines".
 - Shortened plain output keeps its first and last lines plus errors, test
   results and exit codes, instead of only the first three lines
   (mur-run/mur#3075).
+- `scripts/install-release.sh` stops before downloading when the running gateway
+  was built with private hooks. Releases do not include them, so installing one
+  over such a build made every subscription request fail with 401. Use
+  `scripts/setup.sh` there, or `--force` to replace it anyway.
 
 ## v0.6.7 — 2026-12-24
 
