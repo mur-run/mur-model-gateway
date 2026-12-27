@@ -700,4 +700,48 @@ column.
 - A: runtime breakpoint layout, brainstormed in the mur repo once this
   trace has run for a day.
 - B1 and B3: gateway-side breakpoint injection and cold-start coalescing,
-  sized from this report.
+  sized from this report. Decided 2026-12-27: neither is built, see
+  [Outcome](#outcome-2026-12-27).
+
+## Outcome (2026-12-27)
+
+**B1 and B3 are not built.** The report was run over one gateway's
+`proxy.log`, from 2026-12-23T02:10Z to 2026-12-27T03:39Z. It holds 29 342
+MUR agent runtime responses with usage, which wrote 241.6M cache tokens.
+
+| | Evidence | Decision |
+|---|---|---|
+| B1, tools breakpoint | Target is 0 responses for every model and client. All 29 342 runtime responses already carried a tools breakpoint (added in mur #1866) | Not built |
+| B3, coalescing | 3 runtime cold starts in `concurrent`, all on `claude-opus-5-5`, and none in `sequential`: 0.7% of that model's weighted runtime writes, 0 for the others. One more, `sequential` on `claude-opus-5-6`, came from a test probe | Not built |
+
+### Where the writes are
+
+62% of the runtime's `creation` came from requests whose prefix was last sent
+5 to 60 minutes earlier, past the 5-minute TTL and within a 1-hour one. The
+remedy to test is a 1h TTL, set in the runtime (`cache_ttl`, mur #3195), not
+a gateway change.
+
+A 1h write costs 2 times the base input price instead of 1.25, and a read
+0.1. If `W` is all `creation` and `S` the part a 1h TTL turns into reads, the
+change pays only when `1.9 S > 0.75 W`, so `S` must exceed 39.5% of `W`.
+Divided by the 5-60 minute share, that is the part of those writes that has
+to be saved:
+
+| model | `creation` | from 5-60 min idle | of which must be saved |
+|---|---|---|---|
+| `claude-sonnet-5-6` | 16.2M | 76.0% | 51.9% |
+| `claude-fable-5-2` | 16.6M | 68.2% | 57.9% |
+| `claude-opus-5-6` | 199.5M | 63.3% | 62.4% |
+| `claude-opus-5-5` | 8.2M | 10.5% | cannot pay (over 100%) |
+
+The 5-60 minute share is an upper bound on `S`, because it includes content
+that was new anyway. The log cannot tell the two apart, so whether 1h pays is
+open until it is tried. Sonnet 5.6 has the lowest threshold and goes first.
+The rates are API prices; how a subscription's limits count cache tokens was
+not checked.
+
+### When to reopen
+
+- B1: the report's `B1 tools bp` line is no longer 0, for example because a
+  client that sends tools without a breakpoint shows up.
+- B3: `avoidable (B3)` becomes a material share of a model's weighted writes.
