@@ -683,6 +683,91 @@ async fn an_upstream_error_keeps_its_message_when_streaming() {
     }
 }
 
+fn usage_chunks(frames: &[String]) -> Vec<Value> {
+    parsed(frames)
+        .into_iter()
+        .filter(|c| c["usage"].is_object())
+        .collect()
+}
+
+fn terminal_with_usage(kind: &str, status: &str) -> Vec<u8> {
+    ev(json!({"type": kind, "response": {"status": status,
+        "usage": {"input_tokens": 1500, "input_tokens_details": {"cached_tokens": 1024},
+            "output_tokens": 20, "output_tokens_details": {"reasoning_tokens": 8},
+            "total_tokens": 1520}}}))
+}
+
+fn expected_usage() -> Value {
+    json!({"prompt_tokens": 1500, "completion_tokens": 20, "total_tokens": 1520,
+        "prompt_tokens_details": {"cached_tokens": 1024},
+        "completion_tokens_details": {"reasoning_tokens": 8}})
+}
+
+/// The stream used to end without any usage, so clients recorded 0 tokens.
+#[tokio::test]
+async fn a_stream_reports_usage_when_the_client_asks() {
+    for (kind, status, reason) in [
+        ("response.completed", "completed", "stop"),
+        ("response.incomplete", "incomplete", "length"),
+    ] {
+        let up = chunked_upstream(200, vec![terminal_with_usage(kind, status)]).await;
+        let gw = spawn_gateway(&up, false).await;
+        let mut body = chat(true);
+        body["stream_options"] = json!({"include_usage": true});
+        let frames = post_sse(&gw, "/codex/v1/chat/completions", body).await;
+
+        assert_eq!(finish_reasons(&frames), [reason]);
+        let usage = usage_chunks(&frames);
+        assert_eq!(usage.len(), 1, "{frames:?}");
+        assert_eq!(usage[0]["usage"], expected_usage());
+        assert_eq!(usage[0]["choices"], json!([]));
+        // Order on the wire: finish_reason, usage, [DONE].
+        assert!(frames[frames.len() - 2].contains("prompt_tokens"));
+        assert_eq!(frames.last().unwrap(), "[DONE]");
+    }
+}
+
+/// A chunk with empty `choices` breaks clients that index `choices[0]`, so
+/// it is only sent to those that opted in.
+#[tokio::test]
+async fn a_stream_sends_no_usage_chunk_unasked() {
+    let up = chunked_upstream(
+        200,
+        vec![terminal_with_usage("response.completed", "completed")],
+    )
+    .await;
+    let gw = spawn_gateway(&up, false).await;
+    let frames = post_sse(&gw, "/codex/v1/chat/completions", chat(true)).await;
+    assert_eq!(finish_reasons(&frames), ["stop"]);
+    assert!(usage_chunks(&frames).is_empty(), "{frames:?}");
+}
+
+/// No usage from the upstream means unknown, which must not become 0.
+#[tokio::test]
+async fn a_stream_does_not_invent_usage() {
+    let up = chunked_upstream(200, vec![completed()]).await;
+    let gw = spawn_gateway(&up, false).await;
+    let mut body = chat(true);
+    body["stream_options"] = json!({"include_usage": true});
+    let frames = post_sse(&gw, "/codex/v1/chat/completions", body).await;
+    assert_eq!(finish_reasons(&frames), ["stop"]);
+    assert!(usage_chunks(&frames).is_empty(), "{frames:?}");
+}
+
+#[tokio::test]
+async fn a_non_streaming_reply_reports_cached_tokens() {
+    let up = chunked_upstream(
+        200,
+        vec![terminal_with_usage("response.completed", "completed")],
+    )
+    .await;
+    let gw = spawn_gateway(&up, false).await;
+    let resp = post(&gw, "/codex/v1/chat/completions", chat(false)).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["usage"], expected_usage());
+}
+
 /// `response.failed` with a 200 status used to become a 200 with empty content.
 #[tokio::test]
 async fn a_failed_response_is_not_an_empty_success() {

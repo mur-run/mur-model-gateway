@@ -343,6 +343,24 @@ impl ResponseAggregator {
     }
 }
 
+/// Responses `usage` in the Chat Completions shape. The detail objects are
+/// included only when the upstream sent them: absent means unknown, not 0.
+fn chat_usage(usage: &Value) -> Value {
+    let count = |key: &str| usage.get(key).cloned().unwrap_or(json!(0));
+    let mut out = json!({
+        "prompt_tokens": count("input_tokens"),
+        "completion_tokens": count("output_tokens"),
+        "total_tokens": count("total_tokens"),
+    });
+    if let Some(n) = usage.pointer("/input_tokens_details/cached_tokens") {
+        out["prompt_tokens_details"] = json!({"cached_tokens": n});
+    }
+    if let Some(n) = usage.pointer("/output_tokens_details/reasoning_tokens") {
+        out["completion_tokens_details"] = json!({"reasoning_tokens": n});
+    }
+    out
+}
+
 /// Translate a Responses reply into a Chat Completions reply. `model` is the
 /// string the client sent, echoed back verbatim.
 pub fn responses_to_chat(resp: &Value, model: &str) -> Value {
@@ -404,26 +422,21 @@ pub fn responses_to_chat(resp: &Value, model: &str) -> Value {
         message["tool_calls"] = Value::Array(tool_calls);
     }
 
-    let usage = resp.get("usage").cloned().unwrap_or(Value::Null);
     json!({
         "id": resp.get("id").cloned().unwrap_or(json!("chatcmpl-codex")),
         "object": "chat.completion",
         "created": resp.get("created_at").cloned().unwrap_or(json!(0)),
         "model": model,
         "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
-        "usage": {
-            "prompt_tokens": usage.get("input_tokens").cloned().unwrap_or(json!(0)),
-            "completion_tokens": usage.get("output_tokens").cloned().unwrap_or(json!(0)),
-            "total_tokens": usage.get("total_tokens").cloned().unwrap_or(json!(0)),
-        },
+        "usage": chat_usage(resp.get("usage").unwrap_or(&Value::Null)),
     })
 }
 
 /// Converts a Responses SSE stream into Chat Completions chunks.
 ///
-/// Its whole state is three values: whether the opening role chunk has gone
-/// out, the next tool-call index, and which index each Responses item id was
-/// assigned.
+/// Its state is small: whether the opening role chunk has gone out, the next
+/// tool-call index, which index each Responses item id was assigned, and
+/// whether the reply has ended.
 pub struct SseTranslator {
     model: String,
     role_sent: bool,
@@ -431,6 +444,7 @@ pub struct SseTranslator {
     item_index: std::collections::HashMap<String, u64>,
     saw_tool_call: bool,
     finished: bool,
+    include_usage: bool,
 }
 
 impl SseTranslator {
@@ -442,7 +456,30 @@ impl SseTranslator {
             item_index: std::collections::HashMap::new(),
             saw_tool_call: false,
             finished: false,
+            include_usage: false,
         }
+    }
+
+    /// Whether the client sent `stream_options.include_usage`. Off by default:
+    /// the usage chunk has empty `choices`, which not every client expects.
+    pub fn include_usage(mut self, yes: bool) -> Self {
+        self.include_usage = yes;
+        self
+    }
+
+    /// The trailing usage chunk, if the client asked and the upstream reported.
+    fn usage_chunk(&self, data: &Value) -> Option<Value> {
+        let usage = data.pointer("/response/usage").filter(|u| u.is_object())?;
+        self.include_usage.then(|| {
+            json!({
+                "id": "chatcmpl-codex",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": self.model,
+                "choices": [],
+                "usage": chat_usage(usage),
+            })
+        })
     }
 
     fn chunk(&self, delta: Value, finish_reason: Value) -> Value {
@@ -514,7 +551,12 @@ impl SseTranslator {
                     );
                 }
             }
-            "response.completed" => out.extend(self.finish()),
+            "response.completed" => {
+                if !self.finished {
+                    out.extend(self.finish());
+                    out.extend(self.usage_chunk(data));
+                }
+            }
             // Stopped early by the upstream. Checked before tool calls, as in
             // `responses_to_chat`: a call cut off mid-arguments is not usable.
             "response.incomplete" => {
@@ -526,6 +568,7 @@ impl SseTranslator {
                         == Some("content_filter");
                     let reason = if filtered { "content_filter" } else { "length" };
                     out.push(self.chunk(json!({}), json!(reason)));
+                    out.extend(self.usage_chunk(data));
                 }
             }
             "response.failed" | "error" => out.extend(self.fail(&failure_message(data))),

@@ -1120,15 +1120,18 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
     // leave as a Responses request. Assigning into `body_bytes` (not
     // `final_body`) is load-bearing: the 401 retry below re-sends
     // `body_bytes`, and an untranslated retry would be rejected upstream.
-    let (client_model, client_wants_stream) = if translating {
+    let (client_model, client_wants_stream, client_wants_usage) = if translating {
         let chat = serde_json::from_slice::<serde_json::Value>(&body_bytes).unwrap_or_default();
         (
             chat.get("model")
                 .and_then(|m| m.as_str().map(str::to_string)),
             chat.get("stream").and_then(serde_json::Value::as_bool) == Some(true),
+            chat.pointer("/stream_options/include_usage")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
         )
     } else {
-        (None, false)
+        (None, false, false)
     };
     let body_bytes = if translating {
         let chat: serde_json::Value = serde_json::from_slice(&body_bytes)
@@ -1570,7 +1573,7 @@ async fn forward(state: AppState, req: Request) -> anyhow::Result<Response<Body>
         let state = (
             upstream_resp.bytes_stream(),
             (Vec::new(), String::new()), // partial character, partial frame
-            translate::SseTranslator::new(model),
+            translate::SseTranslator::new(model).include_usage(client_wants_usage),
             false, // upstream exhausted?
         );
 
