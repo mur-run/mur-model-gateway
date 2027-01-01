@@ -17,6 +17,11 @@ release is worth interrupting a working install for; the ones that are say so.
 - The Windows `.sha256` file ends in LF instead of CRLF, so `shasum -c` and
   `sha256sum -c` accept it on macOS and Linux. Earlier zips are fine; only the
   checksum file's line ending was wrong.
+- Translated Codex replies (`/codex/v1/chat/completions`) report token usage.
+  Streaming replies dropped it, so clients recorded 0 tokens; they now end with
+  a usage chunk when the client sends `stream_options.include_usage`. Both
+  streaming and non-streaming replies include cached and reasoning token counts
+  when the upstream sends them.
 
 ## v0.6.8 — 2026-12-26
 
